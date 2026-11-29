@@ -1,4 +1,4 @@
-# Runtime dependencies (requires Python 3.10+)
+# Runtime dependencies (requires Python 3.11+)
 fastapi==0.148.0
 pydantic==2.14.1
 PyJWT==2.15.1

@@ -273,89 +273,246 @@ Every successful list response includes these headers:
 The response body remains a plain JSON array of tasks; pagination metadata is
 only in the headers.
 
-```bash
-# Only completed tasks (first 20 by ID)
-curl "http://127.0.0.1:8000/tasks?completed=true"
+All query examples below use the authenticated `GET /tasks` command in the next
+section. Values must be URL-encoded; the examples only use safe ASCII values.
 
-# Case-insensitive title search
-curl "http://127.0.0.1:8000/tasks?search=fastapi"
-
-# All tasks, newest first
-curl "http://127.0.0.1:8000/tasks?sort_by=id&sort_order=desc"
-
-# Incomplete tasks, sorted by title A-Z
-curl "http://127.0.0.1:8000/tasks?completed=false&sort_by=title&sort_order=asc"
-
-# Third page of 10, with total/limit/offset metadata in response headers
-curl "http://127.0.0.1:8000/tasks?limit=10&offset=20"
-
-# Invalid: returns 422 instead of sorting by an arbitrary column
-curl "http://127.0.0.1:8000/tasks?sort_by=created_at"
+```text
+?completed=true
+?search=release
+?sort_by=id&sort_order=desc
+?completed=false&sort_by=title&sort_order=asc
+?limit=10&offset=20
+?sort_by=created_at        # invalid -> 422
 ```
 
 Omitting all parameters returns the first 20 tasks ordered by ascending ID.
 An offset past the last matching row returns `200`, an empty array, and headers
 whose `X-Total-Count` still reports the full filtered total.
 
-### Example requests
+### PowerShell examples for every endpoint
 
-Every `/tasks` example below needs an access token. Register a user, obtain a
-JWT signed with `TASKFLOW_JWT_SECRET` for that user's ID, and send it as
-`Authorization: Bearer <token>`. The examples omit that header for brevity.
+These examples target the local server at `http://127.0.0.1:8000`. Windows
+PowerShell aliases `curl` to `Invoke-WebRequest`, so the examples call
+`curl.exe` explicitly. Run them from the `taskflow-api` directory after starting
+the API:
 
-```bash
-# List the authenticated user's tasks
-curl http://127.0.0.1:8000/tasks -H "Authorization: Bearer $TASKFLOW_TOKEN"
-
-# Create a task -> 201 with id, title, description, status,
-# completed, due_date, and created_at
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Write documentation", "status": "pending",
-       "due_date": "2026-12-01"}'
-
-# Create a completed task
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Ship release", "status": "completed"}'
-
-# Partial update -> 200; omitted fields keep their current values
-curl -X PATCH http://127.0.0.1:8000/tasks/1 \
-  -H "Content-Type: application/json" \
-  -d '{"completed": true}'
-
-# Empty partial update -> 200 with the unchanged task
-curl -X PATCH http://127.0.0.1:8000/tasks/1 \
-  -H "Content-Type: application/json" \
-  -d '{}'
-
-# Delete -> 204 with an empty body
-curl -X DELETE http://127.0.0.1:8000/tasks/1
-
-# Missing title -> 422; no task is created
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{}'
-
-# Whitespace-only title -> 422; no task is created
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"title": "   "}'
-
-# Unknown task -> 404 {"detail": "Task not found"}
-curl http://127.0.0.1:8000/tasks/999
-
-# Non-integer task ID -> 422 before the endpoint runs
-curl http://127.0.0.1:8000/tasks/not-a-number
-
-# Sending the same POST twice creates two tasks with different IDs
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Duplicate request"}'
-curl -X POST http://127.0.0.1:8000/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Duplicate request"}'
+```powershell
+$env:TASKFLOW_JWT_SECRET = "replace-with-a-local-development-secret"
+.\.venv\Scripts\Activate.ps1
+uvicorn main:app --reload
 ```
+
+Set `$env:TASKFLOW_JWT_SECRET` to a long local-only value before starting the
+server. The application has no fallback signing key. Do not reuse that value in
+production. In a second PowerShell window, define the base URL:
+
+```powershell
+$base = "http://127.0.0.1:8000"
+```
+
+The email and password below are placeholders. Replace them, and do not use real
+credentials in shell history or committed files. The `id` and timestamp values
+in the expected responses are illustrative; your database assigns them. JSON
+bodies are piped through stdin with `--data-binary '@-'` because Windows
+PowerShell 5.1 strips double quotes from JSON passed directly as a native-command
+argument.
+
+#### 1. `GET /health` — no authentication
+
+```powershell
+curl.exe -i "$base/health"
+```
+
+Expected `200`:
+
+```json
+{"status":"healthy","message":"TaskFlow api is running","database":"connected"}
+```
+
+If the database is unreachable, the same operation returns `503` with
+`{"status":"unhealthy","message":"TaskFlow api is running","database":"unavailable"}`.
+
+#### 2. `POST /auth/register` — no authentication
+
+```powershell
+$registerBody = '{"email":"release-demo@example.com","password":"ReplaceWithAStrongPassword123!"}'
+$registerBody | curl.exe -i -X POST "$base/auth/register" `
+  -H "Content-Type: application/json" `
+  --data-binary '@-'
+```
+
+Expected `201` with only public fields:
+
+```json
+{"id":1,"email":"release-demo@example.com","created_at":"2026-11-29T10:00:00"}
+```
+
+Repeat the same registration to see the duplicate-email response:
+
+```powershell
+$registerBody | curl.exe -i -X POST "$base/auth/register" `
+  -H "Content-Type: application/json" `
+  --data-binary '@-'
+```
+
+Expected `409`: `{"detail":"Email already registered"}`.
+
+#### 3. `POST /auth/login` — no authentication
+
+Login uses an `application/x-www-form-urlencoded` body with `username` set to
+the registered email. Extract the returned token into `$token`:
+
+```powershell
+$loginResponse = curl.exe -s -X POST "$base/auth/login" `
+  -H "Content-Type: application/x-www-form-urlencoded" `
+  --data-urlencode "username=release-demo@example.com" `
+  --data-urlencode "password=ReplaceWithAStrongPassword123!"
+
+$token = ($loginResponse | ConvertFrom-Json).access_token
+$authHeader = "Authorization: Bearer $token"
+$loginResponse
+```
+
+Expected `200`: `{"access_token":"<jwt>","token_type":"bearer"}`. Use
+`$authHeader` on every protected request below. A wrong password returns `401`
+with `{"detail":"Incorrect email or password"}`. More than five login attempts
+per minute from one IP returns `429` with `{"detail":"Rate limit exceeded"}`.
+
+#### 4. `GET /auth/me` — Bearer token required
+
+```powershell
+curl.exe -i "$base/auth/me" -H $authHeader
+```
+
+Expected `200`:
+
+```json
+{"id":1,"email":"release-demo@example.com","created_at":"2026-11-29T10:00:00"}
+```
+
+A missing or invalid token returns `401` with
+`{"detail":"Could not validate credentials"}`.
+
+#### 5. `GET /tasks` — filtering, search, sorting, pagination
+
+```powershell
+# First page, default sort by ascending ID
+curl.exe -i "$base/tasks" -H $authHeader
+
+# Incomplete tasks whose title contains "release", sorted A-Z
+curl.exe -i "$base/tasks?completed=false&search=release&sort_by=title&sort_order=asc&limit=10&offset=0" `
+  -H $authHeader
+```
+
+The body is a JSON array of task objects. Pagination metadata is in the
+`X-Total-Count`, `X-Limit`, and `X-Offset` response headers. An empty result is
+`200` with `[]`. An unsupported value such as `?sort_by=created_at` returns
+`422`; omitting the token returns `401`.
+
+#### 6. `POST /tasks` — Bearer token required
+
+```powershell
+$taskBody = '{"title":"Write release notes","description":"Summarize the v0.2.0 changes.","status":"pending","due_date":"2026-12-05","completed":false}'
+$createdTask = $taskBody | curl.exe -s -X POST "$base/tasks" `
+  -H $authHeader `
+  -H "Content-Type: application/json" `
+  --data-binary '@-'
+
+$taskId = ($createdTask | ConvertFrom-Json).id
+$createdTask
+```
+
+Expected `201`:
+
+```json
+{"id":42,"title":"Write release notes","description":"Summarize the v0.2.0 changes.","status":"pending","completed":false,"due_date":"2026-12-05","created_at":"2026-11-29T10:05:00"}
+```
+
+`$taskId` is assigned by the database; use the value from your own response in
+the remaining examples. `status` and `completed` must agree when both are sent.
+Invalid input returns `422` in the standardized validation shape.
+
+#### 7. `GET /tasks/{task_id}` — Bearer token required
+
+```powershell
+curl.exe -i "$base/tasks/$taskId" -H $authHeader
+```
+
+Expected `200` with the task object. A nonexistent ID returns `404`:
+`{"detail":"Task not found"}`.
+
+#### 8. `PATCH /tasks/{task_id}` — partial update, Bearer token required
+
+```powershell
+$updateBody = '{"description":"Updated for release.","status":"completed"}'
+$updateBody | curl.exe -i -X PATCH "$base/tasks/$taskId" `
+  -H $authHeader `
+  -H "Content-Type: application/json" `
+  --data-binary '@-'
+```
+
+Expected `200`; omitted fields stay unchanged. Sending `status` sets the
+persisted `completed` flag consistently. An explicit `null` for `title`,
+`status`, or `completed` returns `422`.
+
+#### 9. `POST /tasks/{task_id}/comments` — Bearer token required
+
+```powershell
+$commentBody = '{"body":"Verified on staging; ready to ship."}'
+$commentBody | curl.exe -i -X POST "$base/tasks/$taskId/comments" `
+  -H $authHeader `
+  -H "Content-Type: application/json" `
+  --data-binary '@-'
+```
+
+Expected `201` with `id`, `task_id`, `author_id`, `body`, and `created_at`.
+The author is taken from the token, never from the JSON body.
+
+#### 10. `GET /tasks/{task_id}/comments` — Bearer token required
+
+```powershell
+curl.exe -i "$base/tasks/$taskId/comments?limit=20&offset=0" -H $authHeader
+```
+
+Expected `200` with comments newest first. Pagination metadata is in
+`X-Total-Count`, `X-Limit`, and `X-Offset`.
+
+#### 11. `DELETE /tasks/{task_id}` — soft delete, Bearer token required
+
+```powershell
+curl.exe -i -X DELETE "$base/tasks/$taskId" -H $authHeader
+```
+
+Expected `204` with an empty body. The row is retained with `deleted_at` set.
+A subsequent `GET /tasks/$taskId` returns `404` until it is restored.
+
+#### 12. `POST /tasks/{task_id}/restore` — Bearer token required
+
+```powershell
+curl.exe -i -X POST "$base/tasks/$taskId/restore" -H $authHeader
+```
+
+Expected `200` with the restored task. Restore is idempotent: calling it again
+on an active task returns `200` with the unchanged task.
+
+#### More error checks
+
+```powershell
+# Missing Bearer token -> 401 {"detail":"Could not validate credentials"}
+curl.exe -i "$base/tasks"
+
+# Another user's task -> 403 {"detail":"Not authorized to access this task"}
+# (Register and log in as a second user, then use their token with the same ID.)
+
+# Nonexistent task -> 404 {"detail":"Task not found"}
+curl.exe -i "$base/tasks/999999" -H $authHeader
+
+# Invalid sort field -> 422 standardized validation body
+curl.exe -i "$base/tasks?sort_by=created_at" -H $authHeader
+```
+
+The OpenAPI schema at `docs/openapi.json` contains the full request and response
+contract for every operation.
 
 Interactive API documentation is available while the server is running:
 
@@ -404,8 +561,8 @@ python -m pytest -v
 ```
 
 `requirements.txt` pins the runtime dependencies; `requirements-dev.txt`
-includes them and adds the test dependencies. The project requires Python 3.10
-or newer.
+includes them and adds the test dependencies. The project requires Python 3.11
+or newer; the Docker image uses Python 3.12.
 
 On macOS or Linux, activate the environment with
 `source .venv/bin/activate` instead.
@@ -422,7 +579,7 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-11-28.txt`.
 
-The suite currently contains 304 tests. Each test creates a fresh SQLite file
+The suite currently contains 305 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -470,12 +627,15 @@ generic `500` responses, and the absence of leaked internals.
 ## Running the API locally
 
 ```powershell
+$env:TASKFLOW_JWT_SECRET = "replace-with-a-local-development-secret"
 .\.venv\Scripts\Activate.ps1
 uvicorn main:app --reload
 ```
 
-On startup, missing tables are created in `taskflow.db`. Then open
-<http://127.0.0.1:8000/docs> or call the endpoints at
+The signing key has no fallback, so login fails with `500` if
+`TASKFLOW_JWT_SECRET` is unset. On startup, missing tables are created in the
+configured database (`taskflow.db` by default). Then open
+<http://127.0.0.1:8000/docs>, or use the complete PowerShell examples above with
 <http://127.0.0.1:8000>.
 
 ## Current limitations

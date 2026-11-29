@@ -4,8 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
 
 import database
+from models import Task
 
 
 def test_create_database_engine_sqlite_connects_and_selects(tmp_path):
@@ -118,3 +121,13 @@ def test_init_db_creates_all_registered_tables(monkeypatch):
     database.init_db()
 
     create_all.assert_called_once_with(bind=engine)
+
+
+def test_task_ddl_uses_a_postgresql_boolean_default():
+    """SQLite accepted ``DEFAULT 0``, but PostgreSQL requires a boolean literal."""
+    ddl = str(
+        CreateTable(Task.__table__).compile(dialect=postgresql.dialect())
+    )
+
+    assert "completed BOOLEAN DEFAULT false NOT NULL" in ddl
+    assert "completed BOOLEAN DEFAULT 0" not in ddl
