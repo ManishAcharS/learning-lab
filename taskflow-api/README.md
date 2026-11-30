@@ -90,39 +90,30 @@ of the request or response schemas. `TaskCreate` and `TaskUpdate` do not define
 `id`, `created_at`, or `user_id`, so clients cannot set those server-owned
 fields; values for them are ignored if sent.
 
-### Table creation and existing data
+### Schema creation and migrations
 
 `init_db()` runs during FastAPI startup and calls
 `Base.metadata.create_all(bind=engine)`. This only creates missing tables. It
 does **not** add columns, change types, or otherwise migrate an existing table.
 
-The existing local `taskflow.db` was inspected before this change. It contains
-18 task rows, has no `users` table, and has no `user_id` column. Those legacy
-rows have no recorded owner, so they cannot be assigned safely by application
-code. This change therefore leaves that file untouched and never guesses an
-owner.
-
-Because the project has no migration framework, `migrate_task_ownership.py`
-performs the standard SQLite table rebuild explicitly:
+Alembic is the source of truth for schema changes. The revisions in
+`alembic/versions` cover the baseline users/tasks schema, task soft deletion,
+and the comments table. Apply them locally with:
 
 ```powershell
-# Start the API once so init_db() creates the missing users table, register the
-# intended owner, then stop the API before running the migration.
-python migrate_task_ownership.py --user-email owner@example.com --dry-run
-python migrate_task_ownership.py --user-email owner@example.com
+$env:TASKFLOW_DATABASE_URL = "sqlite:///taskflow-migration-test.db"
+alembic upgrade head
+alembic current
 ```
 
-The script requires exactly one explicit `--user-id` or `--user-email`, refuses
-to run without an existing matching user, backs up the database file first,
-copies every row with its original ID and `created_at`, adds the non-nullable
-foreign key and index, checks foreign keys, and wraps the table swap in one
-transaction. It never assigns legacy tasks to an arbitrary user.
+`TASKFLOW_DATABASE_URL` is a tooling-only override for Alembic; the API itself
+uses `DATABASE_URL`. Production runs `alembic upgrade head` automatically as
+the Render pre-deploy command. Forward migrations only are used in production;
+no reset, downgrade, or table-drop command is part of the deploy.
 
-Migration limitations: it is a one-off local SQLite tool, not versioned
-migration history; it requires the API to be stopped; it rebuilds the `tasks`
-table, so the backup (not an automatic rollback command) is the recovery path;
-and it should not be used as a substitute for Alembic in a shared or production
-database.
+The separate `migrate_task_ownership.py` remains for the legacy local SQLite
+database that predates Alembic. It is a one-off SQLite tool, requires the API to
+be stopped, and must not be used against Render or PostgreSQL.
 
 ### Session lifecycle
 
@@ -531,10 +522,16 @@ operation, including authentication requirements, response codes, and examples.
 taskflow-api/
 |-- main.py                     # FastAPI app, schemas, ownership-aware CRUD
 |-- database.py                 # Engine, Base, SessionLocal, get_db, init_db
-|-- models.py                   # User/Task ORM models and relationship
+|-- models.py                   # User/Task/Comment ORM models
 |-- deps.py                     # JWT authentication dependency
 |-- security.py                 # JWT and password hashing utilities
-|-- migrate_task_ownership.py   # Explicit legacy-data ownership migration
+|-- rate_limit.py               # Per-IP login rate limiting
+|-- alembic.ini                 # Alembic configuration
+|-- alembic/versions/           # Baseline, soft-delete, and comments revisions
+|-- scripts/smoke_test.py       # Live production smoke test
+|-- Dockerfile                  # Non-root multi-stage production image
+|-- docker-compose.yml          # Local API plus PostgreSQL stack
+|-- migrate_task_ownership.py   # Explicit legacy SQLite ownership migration
 |-- test_main.py                # API tests with isolated temporary databases
 |-- test_ownership.py           # Two-user ownership/isolation tests
 |-- test_auth.py                # Registration tests
@@ -545,6 +542,10 @@ taskflow-api/
 |-- requirements-dev.txt        # Runtime plus test dependencies
 |-- .gitignore                  # Local databases, caches, and secret files
 |-- taskflow.db                 # Local development database (not tracked)
+`-- README.md
+
+Repository root:
+|-- render.yaml                 # Render Blueprint for the production stack
 `-- README.md
 ```
 
@@ -579,7 +580,7 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-11-28.txt`.
 
-The suite currently contains 305 tests. Each test creates a fresh SQLite file
+The suite currently contains 307 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -638,20 +639,140 @@ configured database (`taskflow.db` by default). Then open
 <http://127.0.0.1:8000/docs>, or use the complete PowerShell examples above with
 <http://127.0.0.1:8000>.
 
+## Production deployment on Render
+
+**Live URL:** _Pending deployment — replace this placeholder after Render
+confirms the service URL._
+
+The repository-root [`render.yaml`](../render.yaml) defines the production
+stack. It deploys this directory as a Docker web service and provisions a
+private Render Postgres database in the same region.
+
+```text
+Client
+  |
+  | HTTPS
+  v
+Render web service: taskflow-api
+  |-- Docker image built from taskflow-api/Dockerfile
+  |-- Uvicorn binds to 0.0.0.0:$PORT (Render default: 10000)
+  |-- GET /health runs SELECT 1 and returns 503 if the database is unavailable
+  |
+  | private network, DATABASE_URL from fromDatabase
+  v
+Render Postgres: taskflow-db
+```
+
+Each deploy runs `alembic upgrade head` as the pre-deploy command. The command
+runs after the image build and before the new instance receives traffic. It only
+applies forward migrations; it never resets the database or drops tables.
+
+### Required environment variables
+
+| Variable | Production value | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | Set automatically from `taskflow-db` using `fromDatabase.property: connectionString` | Private Render Postgres URL. `database.py` converts the generic `postgresql://` scheme to the installed `psycopg` 3 driver. |
+| `TASKFLOW_JWT_SECRET` | Generated by Render with `generateValue: true` | HS256 signing key. There is no fallback; rotating it invalidates existing tokens. |
+| `PORT` | Supplied by Render, default `10000` | Port Uvicorn binds to inside the container. The Dockerfile honors this value. |
+| `TASKFLOW_DATABASE_URL` | Not set in Render | Optional local-only Alembic override for disposable databases. |
+| `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
+| `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
+
+Never put real production secrets in `.env.example`, README examples, shell
+history, or Git. The Blueprint generates the JWT secret and references the
+database connection instead of embedding either value.
+
+### Deploy with the Blueprint
+
+Both resources use the smallest paid plans because Render's `preDeployCommand`
+is available only for paid web services. The Blueprint intentionally sets no
+free plan: a free web service would skip the migration step.
+
+1. After review and commit, push the repository to GitHub.
+2. In the Render Dashboard, select **New > Blueprint** and connect the
+   `learning-lab` repository.
+3. Select the repository-root `render.yaml`. Confirm the resources:
+   - Web service `taskflow-api`, Docker runtime, region `oregon`
+   - Postgres `taskflow-db`, region `oregon`, private-only network access
+4. Apply the Blueprint. Render creates the database first, then builds the
+   image, runs `alembic upgrade head`, and starts the web service.
+5. Wait for the deploy to become live and for `GET /health` to pass. The health
+   check returns `200` only when the database query succeeds.
+6. Copy the `https://<service>.onrender.com` URL and replace the live-URL
+   placeholder above.
+7. Run the smoke test described below against that URL.
+
+Do not create the database or web service separately in the Dashboard. The
+Blueprint owns both and keeps the internal `DATABASE_URL` reference consistent.
+
+### Migration process
+
+- Production schema changes are committed as Alembic revisions under
+  `alembic/versions/`.
+- Before deploying, create and review a revision locally:
+  `alembic revision --autogenerate -m "describe change"`.
+- Test the upgrade against a disposable database, then commit the revision.
+- Render runs `alembic upgrade head` before every deploy. A failed migration
+  fails the deploy and leaves the previous instance serving traffic.
+- Never use `alembic downgrade`, `drop_all`, `alembic stamp` on an unknown
+  schema, or a destructive SQL reset in production.
+- A new Render Postgres instance starts empty. Local SQLite data is not copied
+  automatically; move real data only with an explicit, reviewed export/import.
+
+### Live smoke test
+
+`scripts/smoke_test.py` uses only the Python standard library and checks the
+full production path: health, registration, login, profile, task creation,
+task listing, soft delete, and the deleted-task 404 response.
+
+```powershell
+$env:TASKFLOW_BASE_URL = "https://<service>.onrender.com"
+$env:TASKFLOW_SMOKE_TIMEOUT = "20"
+.\.venv\Scripts\python.exe scripts\smoke_test.py
+
+if ($LASTEXITCODE -ne 0) {
+    throw "TaskFlow smoke test failed"
+}
+```
+
+The script generates a unique test email and password on every run, never prints
+the password or token, and exits non-zero on the first failed required check.
+`DELETE /tasks/{task_id}` is a soft delete, and there is no user-delete endpoint,
+so the temporary account and soft-deleted row remain in the database.
+
+### Local production-like checks
+
+Docker is not required to validate the Python and migration logic locally:
+
+```powershell
+$env:TASKFLOW_DATABASE_URL = "sqlite:///taskflow-smoke-local.db"
+.\.venv\Scripts\alembic.exe upgrade head
+
+$env:DATABASE_URL = "sqlite:///taskflow-smoke-local.db"
+$env:TASKFLOW_JWT_SECRET = "local-smoke-test-only-change-me"
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, run the smoke test with
+`$env:TASKFLOW_BASE_URL = "http://127.0.0.1:8000"`. Remove the temporary
+database after the check. This validates the application and migrations but
+does not replace a real PostgreSQL deployment test.
+
 ## Current limitations
 
 - **Authentication required; no roles or admin features.** Task routes are
   restricted to the authenticated owner. Existing tasks cannot be assigned an
   owner automatically.
 - **Schema changes require Alembic.** Startup `create_all()` only creates missing
-  tables; run `alembic upgrade head` for the versioned schema changes.
-- **SQLite locally, PostgreSQL in Docker.** The default local database is
-  `taskflow.db`; Compose uses PostgreSQL with a readiness check. The project is
-  still intended for local learning and small workloads rather than
-  high-concurrency multi-server deployment.
+  tables; run `alembic upgrade head` for versioned schema changes.
+- **SQLite locally; PostgreSQL in Docker and Render.** The default local database
+  is `taskflow.db`; Compose and Render use PostgreSQL. The project targets small
+  workloads rather than high-concurrency multi-server deployment.
+- **No account deletion or hard task deletion.** The smoke test leaves a unique
+  test account and a soft-deleted task because the API exposes no cleanup endpoint.
 - **Simple substring search.** `search` uses SQL `LIKE` on `title`; there is no
   full-text index, tokenization, ranking, or multi-column search.
-- **Offset pagination only.** Large offsets still require SQLite to scan the
+- **Offset pagination only.** Large offsets still require the database to scan the
   skipped rows. Cursor pagination would be needed for very large datasets.
 - **Single-resource updates only.** There is no bulk create/update/delete.
 - **POST is not idempotent.** Repeated or retried requests can create duplicate

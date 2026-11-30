@@ -29,6 +29,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
+# Render supplies PORT at runtime (default 10000 for web services). Keep the
+# same default here so the image also works when Render does not inject it.
+ENV PORT=10000
+
 RUN groupadd --system --gid 10001 taskflow \
     && useradd --system --uid 10001 --gid taskflow \
         --home-dir /home/taskflow --shell /usr/sbin/nologin taskflow
@@ -50,10 +54,10 @@ RUN chown -R taskflow:taskflow /app
 
 USER taskflow
 
-EXPOSE 8000
+EXPOSE 10000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+    CMD ["sh", "-c", "python -c \"import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '10000') + '/health', timeout=3)\""]
 
-# Existing ASGI entry point: main.app
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Shell form is required so the runtime-provided PORT variable is expanded.
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port \"${PORT:-10000}\""]

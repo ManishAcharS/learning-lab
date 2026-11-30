@@ -47,6 +47,33 @@ def test_create_database_engine_uses_pre_ping_for_non_sqlite(monkeypatch):
     assert calls["kwargs"] == {"pool_pre_ping": True}
 
 
+def test_normalize_database_url_selects_psycopg_for_render_urls():
+    """Render's generic PostgreSQL scheme must use the installed psycopg 3."""
+    expected = "postgresql+psycopg://user:test-only@db:5432/taskflow"
+
+    assert (
+        database.normalize_database_url(
+            "postgresql://user:test-only@db:5432/taskflow"
+        )
+        == expected
+    )
+    assert (
+        database.normalize_database_url(
+            "postgres://user:test-only@db:5432/taskflow"
+        )
+        == expected
+    )
+
+
+def test_normalize_database_url_leaves_explicit_and_sqlite_urls_unchanged():
+    """Do not rewrite a driver the operator chose or a local SQLite URL."""
+    explicit = "postgresql+psycopg://user:test-only@db:5432/taskflow"
+    sqlite = "sqlite:///./taskflow.db"
+
+    assert database.normalize_database_url(explicit) == explicit
+    assert database.normalize_database_url(sqlite) == sqlite
+
+
 def test_sqlite_listener_enables_foreign_keys(monkeypatch):
     """The connect listener must execute the SQLite foreign-key pragma."""
     executed = []

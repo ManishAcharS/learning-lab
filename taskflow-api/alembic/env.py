@@ -11,7 +11,7 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
-from database import DATABASE_URL, Base
+from database import DATABASE_URL, Base, normalize_database_url
 from models import Comment, Task, User  # noqa: F401  (register tables on Base.metadata)
 
 config = context.config
@@ -20,8 +20,11 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # ``TASKFLOW_DATABASE_URL`` is only for migration tooling and tests. The
-# application itself continues to use ``database.DATABASE_URL``.
-database_url = os.getenv("TASKFLOW_DATABASE_URL", DATABASE_URL)
+# application itself continues to use ``database.DATABASE_URL``. Normalize both
+# so a generic Render ``postgresql://`` URL uses the installed psycopg 3 driver.
+database_url = normalize_database_url(
+    os.getenv("TASKFLOW_DATABASE_URL", DATABASE_URL)
+)
 # ConfigParser treats percent signs as interpolation markers.
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 

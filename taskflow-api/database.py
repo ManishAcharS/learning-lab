@@ -12,10 +12,28 @@ PROJECT_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = PROJECT_DIR / "taskflow.db"
 DEFAULT_DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
 
+
+def normalize_database_url(database_url: str) -> str:
+    """Select the installed psycopg 3 driver for PostgreSQL URLs.
+
+    Render's managed Postgres connection string uses the generic
+    ``postgresql://`` (or legacy ``postgres://``) scheme. SQLAlchemy would
+    otherwise look for psycopg2, but this project installs psycopg 3.
+    Explicit driver URLs and SQLite URLs are left unchanged.
+    """
+    if database_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + database_url[len("postgres://"):]
+    if database_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + database_url[len("postgresql://"):]
+    return database_url
+
+
 # ``DATABASE_URL`` lets containers and other deployments point the application
 # at PostgreSQL. Local development keeps using the existing SQLite file when
 # the variable is unset, so no extra setup is required.
-DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+DATABASE_URL = normalize_database_url(
+    os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+)
 
 
 class Base(DeclarativeBase):
