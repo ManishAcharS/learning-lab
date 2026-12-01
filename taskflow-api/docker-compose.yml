@@ -28,6 +28,7 @@ services:
       # and database name must match the PostgreSQL service settings above.
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
       TASKFLOW_JWT_SECRET: ${TASKFLOW_JWT_SECRET:?TASKFLOW_JWT_SECRET must be set in .env}
+      TASKFLOW_LOG_LEVEL: ${TASKFLOW_LOG_LEVEL:-INFO}
       # Keep the published local port at 8000; the image defaults to Render's
       # PORT=10000 unless a value is supplied.
       PORT: 8000

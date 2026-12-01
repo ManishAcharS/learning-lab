@@ -19,9 +19,11 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import User
+from observability import get_logger
 from security import decode_access_token
 
 JWT_SECRET_ENV_VAR = "TASKFLOW_JWT_SECRET"
+logger = get_logger()
 
 # ``auto_error=False`` keeps the dependency's single generic 401 response for
 # missing, malformed, and non-Bearer credentials. The token URL is the actual
@@ -57,6 +59,10 @@ def get_jwt_secret() -> str:
     """
     secret = os.getenv(JWT_SECRET_ENV_VAR)
     if not secret or not secret.strip():
+        logger.error(
+            "authentication is not configured: %s is missing or blank",
+            JWT_SECRET_ENV_VAR,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Authentication is not configured",

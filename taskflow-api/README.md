@@ -15,32 +15,36 @@ See [CHANGELOG.md](CHANGELOG.md) for the v0.2.0 release history.
 ## Request lifecycle
 
 1. A client sends an HTTP request to Uvicorn, which runs the FastAPI app.
-2. FastAPI matches the request's method and path to a route.
-3. For `POST /tasks` and `PATCH /tasks/{task_id}`, Pydantic validates the JSON
+2. Request logging middleware assigns or accepts a safe `X-Request-ID`, starts a
+   timer, and binds the ID to the request context. It logs only the method, path,
+   status, duration, and request ID after the response is produced.
+3. FastAPI matches the request's method and path to a route.
+4. For `POST /tasks` and `PATCH /tasks/{task_id}`, Pydantic validates the JSON
    body before the endpoint runs. Invalid input (for example, a missing, empty,
    whitespace-only, wrong-typed, or over-120-character title, or an explicit
    `null` for a non-nullable field) produces a standardized `422` response, and
    the endpoint is not called.
-4. FastAPI resolves `get_current_active_user`, which verifies the Bearer JWT and
+5. FastAPI resolves `get_current_active_user`, which verifies the Bearer JWT and
    loads the user identified by its `sub` claim. Missing or invalid credentials
    produce `401` before the endpoint runs.
-5. FastAPI resolves the `get_db` dependency, which opens one SQLAlchemy session
+6. FastAPI resolves the `get_db` dependency, which opens one SQLAlchemy session
    for the request and promises to close it afterward.
-6. The endpoint uses that session to read or modify `Task` ORM objects. Writes
+7. The endpoint uses that session to read or modify `Task` ORM objects. Writes
    are committed only after validation succeeds and go through `commit_changes()`;
    created or updated objects are refreshed so database defaults are available.
    An unknown ID raises `HTTPException(404)`. A database commit failure rolls the
    session back and returns a generic `500`, never a success response.
-7. FastAPI serializes the ORM object through the `TaskRead` response model and
+8. FastAPI serializes the ORM object through the `TaskRead` response model and
    sends it with the route's status code (`200`, `201`, or `204`).
-8. The `get_db` dependency rolls back on an endpoint exception, then closes the
+9. The `get_db` dependency rolls back on an endpoint exception, then closes the
    session in a `finally` block, even when the endpoint raises.
 
 ```text
-Client -> Uvicorn -> FastAPI router -> Pydantic validation
-       -> JWT dependency (current user) -> get_db dependency (Session)
-       -> SQLAlchemy ORM -> SQLite
+Client -> Uvicorn -> request logging/correlation middleware -> FastAPI router
+       -> Pydantic validation -> JWT dependency (current user)
+       -> get_db dependency (Session) -> SQLAlchemy ORM -> SQLite
        <- JSON response <- TaskRead <- session closed in finally
+       <- X-Request-ID and one structured completion log
 ```
 
 ## Database layer
@@ -122,9 +126,10 @@ be stopped, and must not be used against Render or PostgreSQL.
 3. Reads use `db.get(...)` or `db.scalars(select(...))`; writes call
    `db.add(...)`, `db.delete(...)`, and `commit_changes(db)`.
 4. `commit_changes()` calls `db.commit()`. On `SQLAlchemyError` it calls
-   `db.rollback()`, logs the exception with its traceback on the server, and
-   returns a generic `500` response. The exception text is never sent to the
-   client.
+   `db.rollback()`, logs a redacted database diagnostic on the server (exception
+   type, driver code, and constraint name), and returns a generic `500` response.
+   The exception text, SQL parameters, and connection string are never sent to
+   the client or written to logs.
 5. After a successful create or update, `db.refresh(...)` reloads the row so
    database-generated values are current.
 6. If an endpoint raises any exception, `get_db()` rolls the session back before
@@ -133,9 +138,14 @@ be stopped, and must not be used against Render or PostgreSQL.
    so a rejected or failed request does not persist partial data.
 
 A separate `SQLAlchemyError` exception handler covers unexpected database
-errors outside the write helpers (for example, a failed read). It logs the
-details server-side and returns the same generic
+errors outside the write helpers (for example, a failed read). It logs safe
+driver metadata and returns the same generic
 `{"detail": "Database operation failed"}` body with status `500`.
+
+Any other unexpected application exception is logged with a redacted summary and
+returned as `{"detail": "Internal server error"}` with status `500`. The response
+always includes the request's `X-Request-ID`, so an operator can correlate the
+client-visible failure with the server log without exposing internals.
 
 Using a dependency keeps sessions request-scoped rather than global, guarantees
 cleanup, and lets tests replace the real database session with an isolated one.
@@ -181,7 +191,9 @@ ownership because `TaskUpdate` only accepts task-owned fields.
 | `403` | The task exists but belongs to another user | `{"detail": "Not authorized to access this task"}` |
 | `422` | Body, query, or path validation fails | `{"error": "validation_error", "fields": [{"field": "title", "message": "..."}]}` |
 | `404` | No task exists with the requested ID | `{"detail": "Task not found"}` |
+| `429` | The per-IP login limit is exceeded | `{"detail": "Rate limit exceeded"}` plus `Retry-After` |
 | `500` | A database operation fails unexpectedly | `{"detail": "Database operation failed"}` |
+| `500` | Any other unexpected application exception | `{"detail": "Internal server error"}` |
 
 Every validation failure uses the same body shape, whether the invalid value came
 from a body, query parameter, or path segment. One request may report several
@@ -191,8 +203,37 @@ rendered as dotted paths such as `items[0].name`.
 
 A validation failure never creates, updates, or deletes a row. A commit failure
 rolls back the pending transaction, so it does not persist a partial write. The
-`500` response deliberately contains no SQL, traceback, or database error text;
-those details are logged on the server for operators.
+`500` responses deliberately contain no SQL, traceback, password, token, or
+database error text; safe diagnostics are logged on the server for operators.
+
+### Request logging and correlation IDs
+
+Every HTTP request produces one completion record on the `taskflow` logger with:
+
+- HTTP method and URL path
+- Response status code
+- Duration in milliseconds
+- Request/correlation ID
+
+Headers, cookies, query strings, and request bodies are never logged, so
+`Authorization`, `Cookie`, passwords, JWTs, and API keys cannot appear in request
+records. The middleware does not alter authentication, rate limiting, routing, or
+the handlers for validation, authentication, and database errors. It converts
+only otherwise-unhandled exceptions into the safe `500` response so raw
+tracebacks cannot reach the server's default error log.
+
+A caller may send `X-Request-ID` with 1-128 letters, digits, dots, underscores,
+or hyphens. A safe value is reused; any other value is replaced with a generated
+32-character hexadecimal ID. The effective ID is returned in the `X-Request-ID`
+response header and included in request and error logs.
+
+Database errors log only the exception type, driver error code, and constraint
+name. Other unexpected exceptions log a bounded, redacted summary with control
+characters escaped. Credential-shaped values such as database URLs, Bearer
+tokens, JWTs, and `password=...` text are redacted as a defense-in-depth measure.
+
+Set `TASKFLOW_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`) to
+change the application logger level; the default is `INFO`.
 
 ### Validation rules
 
@@ -526,6 +567,7 @@ taskflow-api/
 |-- deps.py                     # JWT authentication dependency
 |-- security.py                 # JWT and password hashing utilities
 |-- rate_limit.py               # Per-IP login rate limiting
+|-- observability.py            # Request IDs, safe logging, and redaction
 |-- alembic.ini                 # Alembic configuration
 |-- alembic/versions/           # Baseline, soft-delete, and comments revisions
 |-- scripts/smoke_test.py       # Live production smoke test
@@ -537,6 +579,7 @@ taskflow-api/
 |-- test_auth.py                # Registration tests
 |-- test_auth_deps.py           # Authentication dependency tests
 |-- test_security.py            # JWT/password utility tests
+|-- test_observability.py       # Request logging, IDs, and safe error tests
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
 |-- requirements-dev.txt        # Runtime plus test dependencies
@@ -574,13 +617,13 @@ The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
-The latest saved summary is in `docs/coverage-2026-11-28.txt`.
+The latest saved summary is in `docs/coverage-2026-12-01.txt`.
 
-The suite currently contains 307 tests. Each test creates a fresh SQLite file
+The suite currently contains 326 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -675,6 +718,7 @@ applies forward migrations; it never resets the database or drops tables.
 | `TASKFLOW_JWT_SECRET` | Generated by Render with `generateValue: true` | HS256 signing key. There is no fallback; rotating it invalidates existing tokens. |
 | `PORT` | Supplied by Render, default `10000` | Port Uvicorn binds to inside the container. The Dockerfile honors this value. |
 | `TASKFLOW_DATABASE_URL` | Not set in Render | Optional local-only Alembic override for disposable databases. |
+| `TASKFLOW_LOG_LEVEL` | Optional, default `INFO` | Application log level for request and error records. |
 | `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
 | `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
 

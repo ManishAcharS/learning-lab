@@ -8,6 +8,38 @@ Baseline: the project had no Git tag for v0.1.0. The v0.1 baseline is the
 release-preparation commit `817aa3f7` ("chore: prepare TaskFlow for release"),
 which contained unauthenticated task CRUD backed by SQLite.
 
+## [Unreleased]
+
+### Added
+
+- **Structured request logging** with HTTP method, path, status code, duration,
+  and a request/correlation ID. Headers, cookies, query strings, and bodies are
+  never logged.
+- **`X-Request-ID` correlation support**: safe caller-supplied IDs are reused,
+  unsafe values are replaced, and the effective ID is returned on every response.
+- **Generic unexpected-exception handling** that returns
+  `{"detail": "Internal server error"}` with the request ID, while logging only a
+  bounded, redacted diagnostic.
+- **Focused observability tests** for successful request logs, request IDs,
+  credential redaction, safe unexpected errors, and database error metadata.
+
+### Changed
+
+- Database and unexpected errors are logged with exception type and safe driver
+  metadata instead of raw tracebacks, SQL parameters, or connection strings.
+- Missing JWT configuration is now logged as an operational error.
+- `TASKFLOW_LOG_LEVEL` controls the application logger level (default `INFO`).
+- Coverage now includes `observability.py`; the saved summary is
+  `docs/coverage-2026-12-01.txt`.
+
+### Security
+
+- Request logs exclude `Authorization`, `Cookie`, API keys, passwords, JWTs, and
+  query strings.
+- Logged exception text is redacted and stripped of control characters to prevent
+  credential leakage and log-line forgery.
+- Unexpected error responses never include tracebacks, SQL, or exception text.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

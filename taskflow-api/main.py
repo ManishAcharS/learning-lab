@@ -1,4 +1,4 @@
-import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from enum import Enum
@@ -28,6 +28,20 @@ from deps import (
     get_jwt_secret,
 )
 from models import Comment, Task, User
+from observability import (
+    REQUEST_ID_HEADER,
+    configure_logging,
+    current_request_id,
+    database_error_context,
+    get_logger,
+    request_log_fields,
+    reset_request_id,
+    resolve_request_id,
+    safe_exception_summary,
+    safe_exception_traceback,
+    safe_request_path,
+    set_request_id,
+)
 from rate_limit import (
     RATE_LIMIT_ERROR_DETAIL,
     limiter,
@@ -38,6 +52,7 @@ from security import create_access_token, hash_password, verify_password
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    configure_logging()
     # Create missing tables when the application starts. Existing tables are
     # left untouched; create_all does not perform schema migrations.
     init_db()
@@ -83,6 +98,83 @@ app = FastAPI(
 # handler for RateLimitExceeded. Only decorated routes consume the limit.
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+logger = get_logger()
+
+DATABASE_ERROR_DETAIL = "Database operation failed"
+INTERNAL_ERROR_DETAIL = "Internal server error"
+OWNERSHIP_ERROR_DETAIL = "Not authorized to access this task"
+
+
+@app.middleware("http")
+async def log_request(request: Request, call_next):
+    """Log one safe completion record and attach a correlation ID.
+
+    Headers, cookies, query strings, and request bodies are never included.
+    Validation, authentication, rate-limit, and database handlers run normally
+    before this middleware sees a response. Only otherwise-unhandled exceptions
+    are converted here so raw tracebacks cannot reach the server log.
+    """
+    request_id = resolve_request_id(request.headers.get(REQUEST_ID_HEADER))
+    request.state.request_id = request_id
+    token = set_request_id(request_id)
+    started_at = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        fields = request_log_fields(
+            request,
+            status_code=500,
+            duration_ms=duration_ms,
+            request_id=request_id,
+        )
+        logger.error(
+            "request.failed method=%s path=%s status=%s duration_ms=%s "
+            "request_id=%s error_type=%s error=%s detail=%s",
+            fields["method"],
+            fields["path"],
+            fields["status_code"],
+            fields["duration_ms"],
+            fields["request_id"],
+            type(exc).__name__,
+            safe_exception_summary(exc),
+            safe_exception_traceback(exc),
+            extra={**fields, "error_type": type(exc).__name__},
+        )
+        # Returning here keeps the raw exception out of the server's default
+        # traceback logger, which could otherwise print SQL parameters or
+        # connection strings. The sanitized diagnostic is already logged above.
+        response = JSONResponse(
+            status_code=500,
+            content={"detail": INTERNAL_ERROR_DETAIL},
+        )
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+    else:
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        fields = request_log_fields(
+            request,
+            status_code=response.status_code,
+            duration_ms=duration_ms,
+            request_id=request_id,
+        )
+        logger.info(
+            "request.completed method=%s path=%s status=%s duration_ms=%s "
+            "request_id=%s",
+            fields["method"],
+            fields["path"],
+            fields["status_code"],
+            fields["duration_ms"],
+            fields["request_id"],
+            extra=fields,
+        )
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+    finally:
+        reset_request_id(token)
+
 
 VALIDATION_ERROR_CODE = "validation_error"
 VALIDATION_LOCATION_PREFIXES = {"body", "query", "path", "header", "cookie"}
@@ -139,10 +231,6 @@ async def handle_request_validation_error(
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_active_user)]
-
-logger = logging.getLogger(__name__)
-DATABASE_ERROR_DETAIL = "Database operation failed"
-OWNERSHIP_ERROR_DETAIL = "Not authorized to access this task"
 
 UNAUTHORIZED_RESPONSE = {
     "description": "Missing, invalid, expired, or user-less Bearer token.",
@@ -223,10 +311,19 @@ class HealthResponse(BaseModel):
 
 @app.exception_handler(SQLAlchemyError)
 async def handle_database_error(request: Request, exc: SQLAlchemyError):
-    """Log database failures and return a generic response, never internals."""
+    """Log safe database metadata and return a generic response.
+
+    Raw exception text can contain connection strings or bound SQL parameters,
+    so only the exception type and driver error code/constraint are logged.
+    """
+    request_id = getattr(request.state, "request_id", None) or current_request_id() or "-"
     logger.error(
-        "Unhandled database error",
-        exc_info=(type(exc), exc, exc.__traceback__),
+        "database_error method=%s path=%s request_id=%s %s",
+        request.method,
+        safe_request_path(request),
+        request_id,
+        database_error_context(exc),
+        extra={"error_type": type(exc).__name__, "request_id": request_id},
     )
     return JSONResponse(
         status_code=500,
@@ -234,13 +331,44 @@ async def handle_database_error(request: Request, exc: SQLAlchemyError):
     )
 
 
+@app.exception_handler(Exception)
+async def handle_unexpected_exception(request: Request, exc: Exception):
+    """Log a redacted diagnostic and return a safe JSON 500 response."""
+    request_id = getattr(request.state, "request_id", None) or current_request_id()
+    if not request_id:
+        request_id = resolve_request_id(None)
+        request.state.request_id = request_id
+
+    logger.error(
+        "unhandled_exception method=%s path=%s request_id=%s error_type=%s "
+        "detail=%s",
+        request.method,
+        safe_request_path(request),
+        request_id,
+        type(exc).__name__,
+        safe_exception_summary(exc),
+        extra={"error_type": type(exc).__name__, "request_id": request_id},
+    )
+    response = JSONResponse(
+        status_code=500,
+        content={"detail": INTERNAL_ERROR_DETAIL},
+    )
+    response.headers[REQUEST_ID_HEADER] = request_id
+    return response
+
+
 def commit_changes(db: Session) -> None:
     """Commit pending changes, rolling back and hiding internals on failure."""
     try:
         db.commit()
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
-        logger.exception("Database commit failed")
+        logger.error(
+            "database commit failed request_id=%s %s",
+            current_request_id() or "-",
+            database_error_context(exc),
+            extra={"error_type": type(exc).__name__},
+        )
         raise HTTPException(
             status_code=500,
             detail=DATABASE_ERROR_DETAIL,
@@ -282,15 +410,25 @@ def health(db: DbSession):
     """
     try:
         db.execute(text("SELECT 1"))
-    except SQLAlchemyError:
-        logger.exception("Health check database query failed")
+    except SQLAlchemyError as exc:
+        logger.error(
+            "health check database query failed request_id=%s %s",
+            current_request_id() or "-",
+            database_error_context(exc),
+            extra={"error_type": type(exc).__name__},
+        )
         # End the failed transaction so nothing is reused by a later request.
         # A broken connection can also make rollback fail; the health response
         # must still be a generic 503 rather than a 500.
         try:
             db.rollback()
-        except SQLAlchemyError:
-            logger.exception("Health check rollback failed")
+        except SQLAlchemyError as rollback_exc:
+            logger.error(
+                "health check rollback failed request_id=%s %s",
+                current_request_id() or "-",
+                database_error_context(rollback_exc),
+                extra={"error_type": type(rollback_exc).__name__},
+            )
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
@@ -407,9 +545,14 @@ def register(user_in: UserRegister, db: DbSession):
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
         ) from None
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
-        logger.exception("Database error during user registration")
+        logger.error(
+            "database error during user registration request_id=%s %s",
+            current_request_id() or "-",
+            database_error_context(exc),
+            extra={"error_type": type(exc).__name__},
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=DATABASE_ERROR_DETAIL,
