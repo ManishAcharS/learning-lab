@@ -44,7 +44,8 @@ COPY --from=builder /opt/venv /opt/venv
 # Copy only the modules the API needs, plus Alembic so migrations can be run
 # inside the container. Never copy .env, .git, local databases, or tests.
 COPY --chown=taskflow:taskflow \
-    main.py database.py deps.py models.py security.py rate_limit.py ./
+    main.py database.py deps.py models.py security.py rate_limit.py \
+    observability.py ./
 COPY --chown=taskflow:taskflow alembic ./alembic
 COPY --chown=taskflow:taskflow alembic.ini ./
 

@@ -52,8 +52,8 @@ Client -> Uvicorn -> request logging/correlation middleware -> FastAPI router
 | File | Responsibility |
 | --- | --- |
 | `database.py` | Stable database path, SQLAlchemy engine, `SessionLocal`, declarative `Base`, `get_db`, and `init_db`. |
-| `models.py` | The `User` and `Task` ORM models, including the ownership relationship. |
-| `main.py` | FastAPI app, request/response schemas, and ownership-aware ORM endpoints. |
+| `models.py` | The `User`, `Task`, and `Comment` ORM models, including ownership and comment relationships. |
+| `main.py` | FastAPI app, request/response schemas, ownership-aware task endpoints, and task comments. |
 | `migrate_task_ownership.py` | Explicit one-off migration for legacy databases; never guesses an owner. |
 | `test_main.py` | API tests, each using an isolated temporary SQLite database. |
 | `test_ownership.py` | Two-user isolation and 403 authorization tests. |
@@ -580,6 +580,8 @@ taskflow-api/
 |-- test_auth_deps.py           # Authentication dependency tests
 |-- test_security.py            # JWT/password utility tests
 |-- test_observability.py       # Request logging, IDs, and safe error tests
+|-- test_openapi.py             # OpenAPI validity and schema-sync tests
+|-- test_packaging.py           # Dockerfile runtime-module completeness test
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
 |-- requirements-dev.txt        # Runtime plus test dependencies
@@ -621,9 +623,9 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
-The latest saved summary is in `docs/coverage-2026-12-01.txt`.
+The latest saved summary is in `docs/coverage-2026-12-02.txt`.
 
-The suite currently contains 326 tests. Each test creates a fresh SQLite file
+The suite currently contains 330 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The

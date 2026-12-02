@@ -22,6 +22,11 @@ which contained unauthenticated task CRUD backed by SQLite.
   bounded, redacted diagnostic.
 - **Focused observability tests** for successful request logs, request IDs,
   credential redaction, safe unexpected errors, and database error metadata.
+- **OpenAPI regression tests** that validate the generated and committed schemas
+  and assert they stay in sync. `openapi-spec-validator` is now pinned in
+  `requirements-dev.txt` so the check is reproducible.
+- **Docker packaging regression test** that verifies every runtime module is
+  included in the image's explicit COPY allow-list.
 
 ### Changed
 
@@ -30,7 +35,13 @@ which contained unauthenticated task CRUD backed by SQLite.
 - Missing JWT configuration is now logged as an operational error.
 - `TASKFLOW_LOG_LEVEL` controls the application logger level (default `INFO`).
 - Coverage now includes `observability.py`; the saved summary is
-  `docs/coverage-2026-12-01.txt`.
+  `docs/coverage-2026-12-02.txt`.
+
+### Fixed
+
+- The Docker image now copies `observability.py`. Without it, the container
+  would start and then fail with `ModuleNotFoundError` because the API imports
+  request-logging helpers.
 
 ### Security
 
