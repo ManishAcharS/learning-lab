@@ -1239,7 +1239,7 @@
             }
           },
           "503": {
-            "description": "The server has no OpenAI API key configured.",
+            "description": "The server has no Gemini API key configured.",
             "content": {
               "application/json": {
                 "example": {

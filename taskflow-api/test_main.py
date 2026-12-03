@@ -1,5 +1,6 @@
 """Tests for the TaskFlow FastAPI application."""
 
+import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,6 +50,61 @@ def validation_error_fields(response):
 def configure_jwt_secret(monkeypatch):
     """Provide a test signing key for task-route authentication."""
     monkeypatch.setenv(JWT_SECRET_ENV_VAR, TEST_SECRET)
+
+
+def test_load_local_environment_uses_project_dotenv(monkeypatch):
+    """A bare uvicorn start should read the project .env without overriding env."""
+    calls = []
+    monkeypatch.setattr(
+        main,
+        "load_dotenv",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    main.load_local_environment()
+
+    assert calls == [((main.DOTENV_PATH,), {"override": False})]
+
+
+def test_load_local_environment_reads_file_without_overriding(
+    monkeypatch,
+    tmp_path,
+):
+    """File values load for local runs, but process values always win."""
+    variable = "TASKFLOW_DOTENV_TEST"
+    dotenv_file = tmp_path / ".env"
+    monkeypatch.setattr(main, "DOTENV_PATH", dotenv_file)
+    monkeypatch.delenv(variable, raising=False)
+    dotenv_file.write_text(f"{variable}=from-file\n", encoding="utf-8")
+
+    main.load_local_environment()
+    assert os.environ[variable] == "from-file"
+
+    monkeypatch.setenv(variable, "from-process")
+    dotenv_file.write_text(f"{variable}=changed-in-file\n", encoding="utf-8")
+    main.load_local_environment()
+    assert os.environ[variable] == "from-process"
+
+
+def test_lifespan_loads_environment_before_startup(monkeypatch):
+    """The startup hook must load .env before logging and database setup."""
+    calls = []
+    monkeypatch.setattr(
+        main,
+        "load_local_environment",
+        lambda: calls.append("environment"),
+    )
+    monkeypatch.setattr(
+        main,
+        "configure_logging",
+        lambda: calls.append("logging"),
+    )
+    monkeypatch.setattr(main, "init_db", lambda: calls.append("database"))
+
+    with TestClient(main.app):
+        pass
+
+    assert calls == ["environment", "logging", "database"]
 
 
 @pytest.fixture

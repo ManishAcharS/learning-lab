@@ -28,13 +28,13 @@ which contained unauthenticated task CRUD backed by SQLite.
 - **Docker packaging regression test** that verifies every runtime module is
   included in the image's explicit COPY allow-list.
 - **AI project assistant**: authenticated `POST /ai/ask` backed by the official
-  OpenAI Python SDK and Responses API. Application instructions are sent
-  separately from untrusted user input, prompts are limited to 2,000
+  `google-genai` SDK and the Gemini Interactions API. Application instructions
+  are sent separately from untrusted user input, prompts are limited to 2,000
   characters, and only a clean `{"answer": "..."}` is returned.
-- **AI service seam**: a single process-wide `AIService` reuses one
-  `AsyncOpenAI` client with a 20-second timeout and no automatic retries.
-  `OPENAI_API_KEY` and `OPENAI_MODEL` configure the provider, and a missing key
-  returns a controlled `503` without contacting the provider.
+- **AI service seam**: a single process-wide `AIService` reuses one Gemini
+  `Client` through its async interface, with a 20-second timeout and automatic
+  retries disabled. `GEMINI_API_KEY` and `GEMINI_MODEL` configure the provider,
+  and a missing key returns a controlled `503` without contacting the provider.
 - **Focused AI tests** using an injected fake provider for success, missing
   credentials, invalid input, timeout, rate-limit, authentication, connection,
   provider, and malformed-response failures, plus instruction/input separation
@@ -48,7 +48,12 @@ which contained unauthenticated task CRUD backed by SQLite.
 - `TASKFLOW_LOG_LEVEL` controls the application logger level (default `INFO`).
 - Coverage now includes `observability.py` and `ai_service.py`; the latest saved
   summary is `docs/coverage-2026-12-03.txt`.
-- `openai==3.63.0` is pinned in `requirements.txt` for the Responses API client.
+- `google-genai==3.7.0` is pinned in `requirements.txt` for the Interactions API
+  client; the previous OpenAI SDK dependency was removed.
+- `python-dotenv==1.2.4` is pinned so a bare local `uvicorn` start loads
+  `taskflow-api/.env` without overriding real deployment environment variables.
+- The default Gemini model is now `gemini-3.5-flash-lite`; the provider reports
+  that `gemini-2.5-flash` is no longer available to new users.
 
 ### Fixed
 
@@ -57,6 +62,19 @@ which contained unauthenticated task CRUD backed by SQLite.
   request-logging helpers.
 - The Docker image now copies `ai_service.py` so `/ai/ask` imports succeed
   inside the container.
+- Gemini Interactions requests now send `generation_config` as a plain mapping
+  accepted by `google-genai==3.7.0`. Passing the high-level
+  `types.GenerationConfig` made the SDK's request-body union fall through to the
+  agent variant and fail with a misleading
+  `CreateAgentInteraction.agent Field required` error.
+- Gemini HTTP failures now map from the Interactions API's compat error classes
+  (`_interactions_errors`) instead of the unrelated high-level
+  `google.genai.errors` classes, restoring controlled timeout, rate-limit, and
+  authentication responses.
+- Local API startup now loads `taskflow-api/.env`, so the documented local
+  workflow no longer depends on variables being exported into the shell. A
+  provider `400` caused by an invalid API key still maps to the safe `502`
+  response and its provider message is never logged.
 
 ### Security
 

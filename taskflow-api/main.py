@@ -2,8 +2,10 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Annotated, Literal
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -51,8 +53,23 @@ from rate_limit import (
 from security import create_access_token, hash_password, verify_password
 
 
+PROJECT_DIR = Path(__file__).resolve().parent
+DOTENV_PATH = PROJECT_DIR / ".env"
+
+
+def load_local_environment() -> None:
+    """Load local `.env` values without overriding deployment variables.
+
+    Docker Compose reads `.env` itself, but a bare ``uvicorn main:app`` does
+    not. Loading the project file here makes the documented local workflow work
+    while keeping real environment variables and production secrets authoritative.
+    """
+    load_dotenv(DOTENV_PATH, override=False)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    load_local_environment()
     configure_logging()
     # Create missing tables when the application starts. Existing tables are
     # left untouched; create_all does not perform schema migrations.
@@ -1470,7 +1487,7 @@ def get_task_comments(
 AI_PROMPT_MAX_LENGTH = 2000
 
 AI_NOT_CONFIGURED_RESPONSE = {
-    "description": "The server has no OpenAI API key configured.",
+    "description": "The server has no Gemini API key configured.",
     "content": {
         "application/json": {
             "example": {"detail": "AI service is not configured"},

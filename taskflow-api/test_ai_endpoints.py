@@ -1,6 +1,6 @@
 """Endpoint tests for POST /ai/ask using an injected fake provider service.
 
-No test requires a real OpenAI key or makes a network call to the provider.
+No test requires a real Gemini key or makes a network call to the provider.
 """
 
 from contextlib import contextmanager
@@ -62,8 +62,8 @@ def override_ai_service(service):
 @pytest.fixture(autouse=True)
 def configure_environment(monkeypatch):
     monkeypatch.setenv(JWT_SECRET_ENV_VAR, TEST_SECRET)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
     get_ai_service.cache_clear()
     yield
     get_ai_service.cache_clear()
@@ -161,7 +161,7 @@ def test_ask_requires_authentication_without_calling_the_provider(client):
     assert fake.calls == []
 
 
-def test_ask_without_openai_key_returns_503_without_provider_call(client, user):
+def test_ask_without_gemini_key_returns_503_without_provider_call(client, user):
     service = AIService(api_key="", model="unused-model")
 
     with override_ai_service(service):
@@ -242,7 +242,7 @@ def test_provider_errors_return_controlled_http_errors(
 def test_provider_internals_are_not_leaked_to_the_client(client, user):
     fake = FakeAIService(
         error=AIProviderUnavailable(
-            "provider said: sk-secret-key and internal request id"
+            "provider said: secret-provider-key and internal request id"
         )
     )
     with override_ai_service(fake):
@@ -254,5 +254,5 @@ def test_provider_internals_are_not_leaked_to_the_client(client, user):
 
     assert response.status_code == 502
     assert response.json() == {"detail": "AI service unavailable"}
-    assert "sk-secret-key" not in response.text
+    assert "secret-provider-key" not in response.text
     assert "internal request id" not in response.text

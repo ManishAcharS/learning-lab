@@ -195,7 +195,7 @@ ownership because `TaskUpdate` only accepts task-owned fields.
 | `429` | The per-IP login limit is exceeded | `{"detail": "Rate limit exceeded"}` plus `Retry-After` |
 | `429` | The AI provider's own rate limit rejects an `/ai/ask` request | `{"detail": "AI service rate limit exceeded"}` |
 | `502` | The AI provider is unreachable, rejects its credentials, or returns an error | `{"detail": "AI service unavailable"}` |
-| `503` | No `OPENAI_API_KEY` is configured | `{"detail": "AI service is not configured"}` |
+| `503` | No `GEMINI_API_KEY` is configured | `{"detail": "AI service is not configured"}` |
 | `504` | The AI provider does not answer within the request timeout | `{"detail": "AI service timed out"}` |
 | `500` | A database operation fails unexpectedly | `{"detail": "Database operation failed"}` |
 | `500` | Any other unexpected application exception | `{"detail": "Internal server error"}` |
@@ -242,28 +242,35 @@ change the application logger level; the default is `INFO`.
 
 ### AI project assistant
 
-`POST /ai/ask` sends one authenticated, length-limited prompt to the OpenAI
-Responses API and returns `{"answer": "..."}`. The provider is called only from
-`ai_service.py`; route handlers never construct a client. A single process-wide
-service reuses one `AsyncOpenAI` client, with a 20-second timeout and automatic
-retries disabled so a slow provider cannot pile up requests.
+`POST /ai/ask` sends one authenticated, length-limited prompt to the Google
+Gemini Interactions API and returns `{"answer": "..."}`. The provider is called
+only from `ai_service.py`; route handlers never construct a client. A single
+process-wide service reuses one official `google-genai` `Client` through its
+async interface, with a 20-second timeout and automatic retries disabled so a
+slow provider cannot pile up requests.
 
-Application instructions are sent through the Responses API `instructions` field
-and the user's prompt through `input`, so untrusted text cannot replace the
-assistant's system guidance. Prompts are trimmed and limited to 2,000 characters.
-Prompts, answers, API keys, and raw provider responses are never logged or
-returned; only the model name, request ID, duration, and a coarse outcome are
-recorded.
+Application instructions are sent through the Interactions API
+`system_instruction` field and the user's prompt through `input`, so untrusted
+text cannot replace the assistant's system guidance. Prompts are trimmed and
+limited to 2,000 characters. Prompts, answers, API keys, and raw provider
+responses are never logged or returned; only the model name, request ID,
+duration, and a coarse outcome are recorded.
 
 Configuration comes from the environment:
 
-- `OPENAI_API_KEY` — required to enable the endpoint. When it is blank, the route
+- `GEMINI_API_KEY` — required to enable the endpoint. When it is blank, the route
   returns `503` without constructing a client or making a provider call.
-- `OPENAI_MODEL` — optional Responses API model name; defaults to `gpt-4.1-mini`.
+- `GEMINI_MODEL` — optional Interactions API model name; defaults to
+  `gemini-3.5-flash-lite`.
 
-Automated tests inject a fake provider and never require a real key or make paid
-API calls. To exercise the real provider, set both variables locally and send a
-Bearer token from `/auth/login`.
+For local `uvicorn` runs, the application loads `taskflow-api/.env` at startup.
+Values already present in the process environment take precedence, and Docker
+Compose continues to load `.env` itself. A missing key still returns `503`
+without constructing a provider client.
+
+Automated tests inject a fake provider and never require a real key or make
+provider calls. To exercise the real provider, set both variables locally and
+send a Bearer token from `/auth/login`.
 
 ### Validation rules
 
@@ -655,7 +662,7 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 359 tests. Each test creates a fresh SQLite file
+The suite currently contains 374 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -751,8 +758,8 @@ applies forward migrations; it never resets the database or drops tables.
 | `PORT` | Supplied by Render, default `10000` | Port Uvicorn binds to inside the container. The Dockerfile honors this value. |
 | `TASKFLOW_DATABASE_URL` | Not set in Render | Optional local-only Alembic override for disposable databases. |
 | `TASKFLOW_LOG_LEVEL` | Optional, default `INFO` | Application log level for request and error records. |
-| `OPENAI_API_KEY` | Set as a secret when enabling AI; leave unset to disable `/ai/ask` | OpenAI credential. Blank or missing returns `503` without a provider call. |
-| `OPENAI_MODEL` | Optional, default `gpt-4.1-mini` | Responses API model used by `/ai/ask`. |
+| `GEMINI_API_KEY` | Set as a secret when enabling AI; leave unset to disable `/ai/ask` | Google AI Studio credential. Blank or missing returns `503` without a provider call. |
+| `GEMINI_MODEL` | Optional, default `gemini-3.5-flash-lite` | Gemini Interactions API model used by `/ai/ask`. |
 | `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
 | `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
 

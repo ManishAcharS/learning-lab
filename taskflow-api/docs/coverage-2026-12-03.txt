@@ -14,28 +14,27 @@ Test modules, including test_openapi.py, are not application code and are outsid
 
 RESULT
 ------
-359 tests passed, 1 dependency warning.
+374 tests passed, 1 dependency warning.
 
 Name               Stmts   Miss  Cover   Missing
 ------------------------------------------------
-ai_service.py         93      0   100%
+ai_service.py        106      0   100%
 database.py           41      0   100%
 deps.py               42      0   100%
-main.py              387     17    96%   56-60, 199, 204, 347-348, 550-564, 807, 867, 889
+main.py              394     14    96%   216, 221, 364-365, 567-581, 824, 884, 906
 models.py             39      0   100%
 observability.py      76      0   100%
 rate_limit.py         15      0   100%
 security.py           45      0   100%
 ------------------------------------------------
-TOTAL                738     17    98%
+TOTAL                758     14    98%
 
 UNCOVERED BRANCHES
 ------------------
-- main.py 56-60: lifespan startup (configure_logging and init_db), not entered by isolated TestClients.
-- main.py 199, 204: defensive validation-location fallbacks.
-- main.py 347-348: defensive request-ID fallback when the outer exception handler runs without middleware state.
-- main.py 550-564: registration commit failure branches (IntegrityError and SQLAlchemyError).
-- main.py 807, 867, 889: contradictory status/completed and explicit-null validation branches already covered by request-level tests through the 422 path.
+- main.py 216, 221: defensive validation-location fallbacks.
+- main.py 364-365: defensive request-ID fallback when the outer exception handler runs without middleware state.
+- main.py 567-581: registration commit failure branches (IntegrityError and SQLAlchemyError).
+- main.py 824, 884, 906: contradictory status/completed and explicit-null validation branches already covered by request-level tests through the 422 path.
 
 WARNINGS
 --------
@@ -47,7 +46,8 @@ NOTES
 - No existing tests were removed, skipped, or weakened.
 - test_openapi.py validates the saved schema, validates the generated schema, and asserts the two match.
 - test_packaging.py verifies every runtime module is named in the Dockerfile COPY allow-list.
-- test_ai_service.py and test_ai_endpoints.py inject fake provider clients; no test requires a real OpenAI key or makes a paid API call.
+- test_ai_service.py and test_ai_endpoints.py inject fake Gemini clients; no test requires a real Gemini key or makes a provider API call.
+- test_main.py verifies that application startup loads the project `.env` without overriding existing environment variables.
 - The real development database (taskflow.db) was not modified.
 - Request logging tests cover method, path, status, duration, correlation IDs, credential exclusion, and safe unexpected errors.
 - No secrets or generated coverage/database artifacts are part of this change.
