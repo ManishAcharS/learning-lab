@@ -1162,10 +1162,157 @@
           }
         }
       }
+    },
+    "/ai/ask": {
+      "post": {
+        "tags": [
+          "AI"
+        ],
+        "summary": "Ask the TaskFlow project assistant",
+        "description": "Sends an authenticated, length-limited project-planning question to the configured LLM provider and returns only its text answer. Application instructions are sent separately from user input. Prompts, answers, API keys, and raw provider responses are never logged or returned. A Bearer token is required so anonymous callers cannot spend provider credits.",
+        "operationId": "ask_ai_ai_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The assistant's project-planning advice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request body, query, or path validation failed.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": "validation_error",
+                  "fields": [
+                    {
+                      "field": "title",
+                      "message": "String should have at least 1 character"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The AI provider's own rate limit rejected the request.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service rate limit exceeded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The AI provider could not be reached, rejected its credentials, or returned an error or unusable response.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server has no OpenAI API key configured.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service is not configured"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The AI provider did not answer within the request timeout.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service timed out"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AskRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Prompt",
+            "description": "Project-planning question, 1-2000 characters after trimming. It is sent as model input, never as application instructions.",
+            "examples": [
+              "Suggest a three-step plan for finishing a release checklist."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "AskRequest",
+        "description": "Untrusted user input for the project assistant.",
+        "example": {
+          "prompt": "Suggest a three-step plan for finishing a release checklist."
+        }
+      },
+      "AskResponse": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "title": "Answer",
+            "description": "Concise project-planning advice returned by the assistant.",
+            "examples": [
+              "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "AskResponse",
+        "description": "Clean assistant response; no provider metadata is exposed.",
+        "example": {
+          "answer": "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
+        }
+      },
       "Body_login_auth_login_post": {
         "properties": {
           "grant_type": {
@@ -1756,6 +1903,10 @@
     {
       "name": "Comments",
       "description": "Authenticated comments on active tasks owned by the current user."
+    },
+    {
+      "name": "AI",
+      "description": "Authenticated project-planning advice from the external LLM provider. Prompts and answers are never logged."
     }
   ]
 }

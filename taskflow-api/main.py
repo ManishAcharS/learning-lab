@@ -21,6 +21,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ai_service import AIService, AIServiceError, get_ai_service
 from database import get_db, init_db
 from deps import (
     AUTHENTICATION_ERROR_DETAIL,
@@ -88,6 +89,13 @@ app = FastAPI(
             "name": "Comments",
             "description": (
                 "Authenticated comments on active tasks owned by the current user."
+            ),
+        },
+        {
+            "name": "AI",
+            "description": (
+                "Authenticated project-planning advice from the external LLM "
+                "provider. Prompts and answers are never logged."
             ),
         },
     ],
@@ -1457,3 +1465,135 @@ def get_task_comments(
     response.headers["X-Limit"] = str(limit)
     response.headers["X-Offset"] = str(offset)
     return comments
+
+
+AI_PROMPT_MAX_LENGTH = 2000
+
+AI_NOT_CONFIGURED_RESPONSE = {
+    "description": "The server has no OpenAI API key configured.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "AI service is not configured"},
+        }
+    },
+}
+AI_UNAVAILABLE_RESPONSE = {
+    "description": (
+        "The AI provider could not be reached, rejected its credentials, or "
+        "returned an error or unusable response."
+    ),
+    "content": {
+        "application/json": {
+            "example": {"detail": "AI service unavailable"},
+        }
+    },
+}
+AI_TIMEOUT_RESPONSE = {
+    "description": "The AI provider did not answer within the request timeout.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "AI service timed out"},
+        }
+    },
+}
+AI_RATE_LIMIT_RESPONSE = {
+    "description": "The AI provider's own rate limit rejected the request.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "AI service rate limit exceeded"},
+        }
+    },
+}
+
+
+class AskRequest(BaseModel):
+    """Untrusted user input for the project assistant."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "prompt": "Suggest a three-step plan for finishing a release checklist."
+            }
+        }
+    )
+
+    prompt: str = Field(
+        min_length=1,
+        max_length=AI_PROMPT_MAX_LENGTH,
+        description=(
+            "Project-planning question, 1-2000 characters after trimming. It is "
+            "sent as model input, never as application instructions."
+        ),
+        examples=["Suggest a three-step plan for finishing a release checklist."],
+    )
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, value: str) -> str:
+        """Trim surrounding whitespace and reject blank prompts."""
+        value = value.strip()
+        if not value:
+            raise ValueError("prompt must not be empty or whitespace-only")
+        return value
+
+
+class AskResponse(BaseModel):
+    """Clean assistant response; no provider metadata is exposed."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "answer": "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
+            }
+        }
+    )
+
+    answer: str = Field(
+        description="Concise project-planning advice returned by the assistant.",
+        examples=[
+            "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
+        ],
+    )
+
+
+@app.post(
+    "/ai/ask",
+    response_model=AskResponse,
+    tags=["AI"],
+    summary="Ask the TaskFlow project assistant",
+    description=(
+        "Sends an authenticated, length-limited project-planning question to the "
+        "configured LLM provider and returns only its text answer. Application "
+        "instructions are sent separately from user input. Prompts, answers, API "
+        "keys, and raw provider responses are never logged or returned. A Bearer "
+        "token is required so anonymous callers cannot spend provider credits."
+    ),
+    response_description="The assistant's project-planning advice.",
+    responses={
+        401: UNAUTHORIZED_RESPONSE,
+        422: VALIDATION_RESPONSE,
+        429: AI_RATE_LIMIT_RESPONSE,
+        502: AI_UNAVAILABLE_RESPONSE,
+        503: AI_NOT_CONFIGURED_RESPONSE,
+        504: AI_TIMEOUT_RESPONSE,
+    },
+)
+async def ask_ai(
+    ask: AskRequest,
+    current_user: CurrentUser,
+    ai_service: Annotated[AIService, Depends(get_ai_service)],
+):
+    """Answer one project-planning question through the AI service.
+
+    Authentication is required to prevent anonymous provider spend. The route
+    maps the service's safe domain errors to ordinary ``{"detail": ...}``
+    responses and never forwards provider messages or exception text.
+    """
+    try:
+        answer = await ai_service.ask(ask.prompt)
+    except AIServiceError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.public_detail,
+        ) from None
+    return AskResponse(answer=answer)

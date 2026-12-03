@@ -169,6 +169,7 @@ valid Bearer JWT.
 | `POST` | `/tasks/{task_id}/restore` | Restore an owned, soft-deleted task. Idempotent for active tasks. | `200` |
 | `POST` | `/tasks/{task_id}/comments` | Add a comment to an owned task. The author comes from the JWT. | `201` |
 | `GET` | `/tasks/{task_id}/comments` | List an owned task's comments, newest first, with `limit` and `offset`. | `200` |
+| `POST` | `/ai/ask` | Ask the project assistant a length-limited planning question through the configured LLM provider. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -192,6 +193,10 @@ ownership because `TaskUpdate` only accepts task-owned fields.
 | `422` | Body, query, or path validation fails | `{"error": "validation_error", "fields": [{"field": "title", "message": "..."}]}` |
 | `404` | No task exists with the requested ID | `{"detail": "Task not found"}` |
 | `429` | The per-IP login limit is exceeded | `{"detail": "Rate limit exceeded"}` plus `Retry-After` |
+| `429` | The AI provider's own rate limit rejects an `/ai/ask` request | `{"detail": "AI service rate limit exceeded"}` |
+| `502` | The AI provider is unreachable, rejects its credentials, or returns an error | `{"detail": "AI service unavailable"}` |
+| `503` | No `OPENAI_API_KEY` is configured | `{"detail": "AI service is not configured"}` |
+| `504` | The AI provider does not answer within the request timeout | `{"detail": "AI service timed out"}` |
 | `500` | A database operation fails unexpectedly | `{"detail": "Database operation failed"}` |
 | `500` | Any other unexpected application exception | `{"detail": "Internal server error"}` |
 
@@ -234,6 +239,31 @@ tokens, JWTs, and `password=...` text are redacted as a defense-in-depth measure
 
 Set `TASKFLOW_LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`) to
 change the application logger level; the default is `INFO`.
+
+### AI project assistant
+
+`POST /ai/ask` sends one authenticated, length-limited prompt to the OpenAI
+Responses API and returns `{"answer": "..."}`. The provider is called only from
+`ai_service.py`; route handlers never construct a client. A single process-wide
+service reuses one `AsyncOpenAI` client, with a 20-second timeout and automatic
+retries disabled so a slow provider cannot pile up requests.
+
+Application instructions are sent through the Responses API `instructions` field
+and the user's prompt through `input`, so untrusted text cannot replace the
+assistant's system guidance. Prompts are trimmed and limited to 2,000 characters.
+Prompts, answers, API keys, and raw provider responses are never logged or
+returned; only the model name, request ID, duration, and a coarse outcome are
+recorded.
+
+Configuration comes from the environment:
+
+- `OPENAI_API_KEY` — required to enable the endpoint. When it is blank, the route
+  returns `503` without constructing a client or making a provider call.
+- `OPENAI_MODEL` — optional Responses API model name; defaults to `gpt-4.1-mini`.
+
+Automated tests inject a fake provider and never require a real key or make paid
+API calls. To exercise the real provider, set both variables locally and send a
+Bearer token from `/auth/login`.
 
 ### Validation rules
 
@@ -619,13 +649,13 @@ The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
-The latest saved summary is in `docs/coverage-2026-12-02.txt`.
+The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 330 tests. Each test creates a fresh SQLite file
+The suite currently contains 359 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -721,6 +751,8 @@ applies forward migrations; it never resets the database or drops tables.
 | `PORT` | Supplied by Render, default `10000` | Port Uvicorn binds to inside the container. The Dockerfile honors this value. |
 | `TASKFLOW_DATABASE_URL` | Not set in Render | Optional local-only Alembic override for disposable databases. |
 | `TASKFLOW_LOG_LEVEL` | Optional, default `INFO` | Application log level for request and error records. |
+| `OPENAI_API_KEY` | Set as a secret when enabling AI; leave unset to disable `/ai/ask` | OpenAI credential. Blank or missing returns `503` without a provider call. |
+| `OPENAI_MODEL` | Optional, default `gpt-4.1-mini` | Responses API model used by `/ai/ask`. |
 | `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
 | `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
 

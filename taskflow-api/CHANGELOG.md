@@ -27,6 +27,18 @@ which contained unauthenticated task CRUD backed by SQLite.
   `requirements-dev.txt` so the check is reproducible.
 - **Docker packaging regression test** that verifies every runtime module is
   included in the image's explicit COPY allow-list.
+- **AI project assistant**: authenticated `POST /ai/ask` backed by the official
+  OpenAI Python SDK and Responses API. Application instructions are sent
+  separately from untrusted user input, prompts are limited to 2,000
+  characters, and only a clean `{"answer": "..."}` is returned.
+- **AI service seam**: a single process-wide `AIService` reuses one
+  `AsyncOpenAI` client with a 20-second timeout and no automatic retries.
+  `OPENAI_API_KEY` and `OPENAI_MODEL` configure the provider, and a missing key
+  returns a controlled `503` without contacting the provider.
+- **Focused AI tests** using an injected fake provider for success, missing
+  credentials, invalid input, timeout, rate-limit, authentication, connection,
+  provider, and malformed-response failures, plus instruction/input separation
+  and log-redaction checks. No test requires a real key or makes a paid call.
 
 ### Changed
 
@@ -34,14 +46,17 @@ which contained unauthenticated task CRUD backed by SQLite.
   metadata instead of raw tracebacks, SQL parameters, or connection strings.
 - Missing JWT configuration is now logged as an operational error.
 - `TASKFLOW_LOG_LEVEL` controls the application logger level (default `INFO`).
-- Coverage now includes `observability.py`; the saved summary is
-  `docs/coverage-2026-12-02.txt`.
+- Coverage now includes `observability.py` and `ai_service.py`; the latest saved
+  summary is `docs/coverage-2026-12-03.txt`.
+- `openai==3.63.0` is pinned in `requirements.txt` for the Responses API client.
 
 ### Fixed
 
 - The Docker image now copies `observability.py`. Without it, the container
   would start and then fail with `ModuleNotFoundError` because the API imports
   request-logging helpers.
+- The Docker image now copies `ai_service.py` so `/ai/ask` imports succeed
+  inside the container.
 
 ### Security
 
@@ -50,6 +65,10 @@ which contained unauthenticated task CRUD backed by SQLite.
 - Logged exception text is redacted and stripped of control characters to prevent
   credential leakage and log-line forgery.
 - Unexpected error responses never include tracebacks, SQL, or exception text.
+- AI request logs contain only the model, request ID, duration, and outcome;
+  prompts, answers, API keys, and raw provider responses are never logged.
+- Provider exception text is never forwarded to clients; failures map to fixed,
+  safe `429`, `502`, `503`, and `504` details.
 
 ## [0.2.0] - 2026-11-28
 
