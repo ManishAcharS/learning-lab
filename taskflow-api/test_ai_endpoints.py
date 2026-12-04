@@ -12,12 +12,14 @@ from sqlalchemy.orm import sessionmaker
 
 import main
 from ai_service import (
+    AIAnswer,
     AIService,
     AIProviderAuthenticationFailed,
     AIProviderRateLimited,
     AIProviderResponseError,
     AIProviderTimeout,
     AIProviderUnavailable,
+    AIStructuredOutputError,
     get_ai_service,
 )
 from database import Base, get_db
@@ -37,8 +39,17 @@ TEST_PASSWORD = "SuperSecretPassword123!"
 class FakeAIService:
     """Deterministic stand-in for the real AI service."""
 
-    def __init__(self, *, answer="Plan the release.", error=None):
+    def __init__(
+        self,
+        *,
+        answer="Plan the release.",
+        source_refs=None,
+        uncertainty="",
+        error=None,
+    ):
         self.answer = answer
+        self.source_refs = [] if source_refs is None else source_refs
+        self.uncertainty = uncertainty
         self.error = error
         self.calls = []
 
@@ -46,7 +57,11 @@ class FakeAIService:
         self.calls.append(prompt)
         if self.error is not None:
             raise self.error
-        return self.answer
+        return AIAnswer(
+            answer=self.answer,
+            source_refs=self.source_refs,
+            uncertainty=self.uncertainty,
+        )
 
 
 @contextmanager
@@ -133,8 +148,12 @@ def ask(client, headers, payload):
     return client.post("/ai/ask", json=payload, headers=headers)
 
 
-def test_ask_returns_only_the_clean_answer(client, user):
-    fake = FakeAIService(answer="1. Freeze scope. 2. Verify. 3. Ship.")
+def test_ask_returns_the_structured_answer(client, user):
+    fake = FakeAIService(
+        answer="1. Freeze scope. 2. Verify. 3. Ship.",
+        source_refs=["Release runbook"],
+        uncertainty="Assumes the release window is unchanged.",
+    )
     with override_ai_service(fake):
         response = ask(
             client,
@@ -144,7 +163,9 @@ def test_ask_returns_only_the_clean_answer(client, user):
 
     assert response.status_code == 200
     assert response.json() == {
-        "answer": "1. Freeze scope. 2. Verify. 3. Ship."
+        "answer": "1. Freeze scope. 2. Verify. 3. Ship.",
+        "source_refs": ["Release runbook"],
+        "uncertainty": "Assumes the release window is unchanged.",
     }
     # The route trims user input before handing it to the service.
     assert fake.calls == ["How should I plan the release?"]
@@ -215,6 +236,11 @@ def test_invalid_prompt_returns_the_standard_422(client, user, payload):
         (AIProviderAuthenticationFailed, 502, "AI service unavailable"),
         (
             AIProviderResponseError,
+            502,
+            "AI service returned an invalid response",
+        ),
+        (
+            AIStructuredOutputError,
             502,
             "AI service returned an invalid response",
         ),

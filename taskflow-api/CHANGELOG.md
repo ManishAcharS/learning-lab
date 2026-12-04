@@ -30,7 +30,13 @@ which contained unauthenticated task CRUD backed by SQLite.
 - **AI project assistant**: authenticated `POST /ai/ask` backed by the official
   `google-genai` SDK and the Gemini Interactions API. Application instructions
   are sent separately from untrusted user input, prompts are limited to 2,000
-  characters, and only a clean `{"answer": "..."}` is returned.
+  characters, and the route returns a validated
+  `{"answer", "source_refs", "uncertainty"}` document.
+- **Gemini structured outputs**: `/ai/ask` requests JSON constrained by the
+  Pydantic `AIAnswer` schema, then parses and validates the provider response
+  before returning it. Malformed JSON, missing fields, wrong field types, blank
+  answers, and provider failures become safe domain errors instead of leaked
+  provider text or tracebacks. Focused mocked-provider tests cover each case.
 - **AI service seam**: a single process-wide `AIService` reuses one Gemini
   `Client` through its async interface, with a 20-second timeout and automatic
   retries disabled. `GEMINI_API_KEY` and `GEMINI_MODEL` configure the provider,
@@ -42,8 +48,15 @@ which contained unauthenticated task CRUD backed by SQLite.
 - **Browser UI served by FastAPI** at `/`: a responsive sign-in/registration
   screen and a polished chat workspace for `/ai/ask`. It uses only HTML, CSS,
   and vanilla JavaScript, keeps the JWT in `sessionStorage`, attaches the Bearer
-  header automatically, renders messages with `textContent`, and handles 401,
+  header automatically, renders messages with DOM text nodes, and handles 401,
   422, 429, 502, 503, 504, and network failures without exposing secrets.
+- **Safe Markdown answer rendering** for headings, paragraphs, emphasis, lists,
+  task items, quotes, rules, inline code, fenced code, spacing, and line breaks.
+  Escaped Markdown and HTML entities are normalized, and model output is never
+  assigned to `innerHTML`.
+- **Light/dark theme toggle** persisted in `localStorage`, plus browser-local
+  conversation history with a sidebar, New conversation, switching, and
+  per-conversation deletion. History is stored only in the browser.
 - **UI regression tests** for the `/` route, CSS/JS serving, OpenAPI and docs
   compatibility, the full registration → form login → `/auth/me` → `/ai/ask`
   flow, duplicate registration, invalid/expired tokens, and validation errors.
@@ -103,6 +116,9 @@ which contained unauthenticated task CRUD backed by SQLite.
   Compose-only `db` URL.
 - Startup logs `database.configuration backend=... source=...` without a URL,
   username, password, or database name.
+- Assistant Markdown now handles escaped headings and asterisks plus HTML
+  entities such as `&#x20;`, keeps paragraph line breaks, and renders malformed
+  checklists as readable task items instead of raw syntax.
 
 ### Security
 

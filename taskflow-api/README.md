@@ -243,11 +243,26 @@ change the application logger level; the default is `INFO`.
 ### AI project assistant
 
 `POST /ai/ask` sends one authenticated, length-limited prompt to the Google
-Gemini Interactions API and returns `{"answer": "..."}`. The provider is called
-only from `ai_service.py`; route handlers never construct a client. A single
-process-wide service reuses one official `google-genai` `Client` through its
-async interface, with a 20-second timeout and automatic retries disabled so a
-slow provider cannot pile up requests.
+Gemini Interactions API and returns a structured document:
+
+```json
+{
+  "answer": "## Release checklist\n\n1. Freeze scope.\n2. Verify.\n3. Ship.",
+  "source_refs": [],
+  "uncertainty": "Assumes the release window is unchanged."
+}
+```
+
+`answer` is Markdown, `source_refs` lists only real sources used (an empty list
+means none were available), and `uncertainty` briefly records assumptions or
+limitations. The provider is asked for JSON constrained by the Pydantic
+`AIAnswer` schema; the response is parsed and validated with Pydantic before the
+route returns it. Malformed JSON, missing fields, wrong field types, and a blank
+answer become a controlled `502` without exposing provider text. The provider is
+called only from `ai_service.py`; route handlers never construct a client. A
+single process-wide service reuses one official `google-genai` `Client` through
+its async interface, with a 20-second timeout and automatic retries disabled so
+a slow provider cannot pile up requests.
 
 Application instructions are sent through the Interactions API
 `system_instruction` field and the user's prompt through `input`, so untrusted
@@ -317,6 +332,19 @@ JSON to `/auth/register`, login posts `application/x-www-form-urlencoded`
 to `/ai/ask`. The returned JWT is stored in `sessionStorage` for the current tab
 and attached automatically as `Authorization: Bearer <token>`. Passwords, tokens,
 prompts, and answers are never written to the console or server logs.
+
+Assistant answers are rendered as a document from a deliberately small Markdown
+subset (headings, paragraphs, emphasis, lists, task items, quotes, rules, inline
+code, and fenced code). Text is normalized for escaped Markdown and HTML
+entities, then built with DOM text nodes; model output is never assigned to
+`innerHTML`. Answers keep the real source and uncertainty notes separate from
+the Markdown body.
+
+A theme toggle switches between light and dark mode and stores the choice in
+`localStorage`. Conversations are also saved in `localStorage`, keyed by signed-in
+email, with a sidebar for switching, starting a new chat, and deleting one
+conversation. History never leaves the browser and is not stored by the API; the
+sidebar states this explicitly.
 
 Start the API with the command in [Running the API locally](#running-the-api-locally),
 then open <http://127.0.0.1:8000/>. Create an account in the UI, sign in, and ask

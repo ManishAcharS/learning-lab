@@ -14,7 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import main
-from ai_service import get_ai_service
+from ai_service import AIAnswer, get_ai_service
 from database import Base, get_db
 from deps import JWT_SECRET_ENV_VAR
 from security import create_access_token
@@ -36,7 +36,11 @@ class FakeAIService:
 
     async def ask(self, prompt):
         self.calls.append(prompt)
-        return self.answer
+        return AIAnswer(
+            answer=self.answer,
+            source_refs=[],
+            uncertainty="",
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -174,6 +178,39 @@ def test_missing_static_asset_returns_404(client):
     assert response.status_code == 404
 
 
+def test_ui_exposes_theme_and_browser_local_history_controls(client):
+    body = client.get("/").text
+
+    assert body.count("data-theme-toggle") == 2
+    assert 'id="conversation-list"' in body
+    assert 'id="new-chat"' in body
+    assert "History is saved in this browser only." in body
+
+
+def test_browser_client_uses_safe_markdown_and_local_history(client):
+    javascript = client.get("/static/app.js").text
+
+    assert "taskflow.ai.theme" in javascript
+    assert "taskflow.ai.history.v1" in javascript
+    assert "renderMarkdown" in javascript
+    assert "decodeEntities" in javascript
+    assert "deleteConversation" in javascript
+    assert "function selectConversation" in javascript
+    # Model text is never converted back into HTML.
+    assert ".innerHTML =" not in javascript
+    assert "insertAdjacentHTML" not in javascript
+    assert "document.write" not in javascript
+
+
+def test_styles_include_dark_theme_and_document_typography(client):
+    stylesheet = client.get("/static/styles.css").text
+
+    assert ':root[data-theme="dark"]' in stylesheet
+    assert ".markdown" in stylesheet
+    assert ".markdown pre" in stylesheet
+    assert ".conversation-delete" in stylesheet
+
+
 def test_ui_assets_do_not_contain_provider_secrets_or_model_keys(client):
     combined = (
         client.get("/").text
@@ -214,7 +251,11 @@ def test_browser_registration_login_and_ai_flow(client, fake_ai):
         headers=headers,
     )
     assert answer.status_code == 200
-    assert answer.json() == {"answer": fake_ai.answer}
+    assert answer.json() == {
+        "answer": fake_ai.answer,
+        "source_refs": [],
+        "uncertainty": "",
+    }
     assert fake_ai.calls == ["How should I plan the release?"]
 
 

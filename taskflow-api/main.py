@@ -25,7 +25,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ai_service import AIService, AIServiceError, get_ai_service
+from ai_service import AIAnswer, AIService, AIServiceError, get_ai_service
 from database import (
     DATABASE_BACKEND,
     DATABASE_SOURCE,
@@ -1629,38 +1629,23 @@ class AskRequest(BaseModel):
         return value
 
 
-class AskResponse(BaseModel):
-    """Clean assistant response; no provider metadata is exposed."""
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "answer": "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
-            }
-        }
-    )
-
-    answer: str = Field(
-        description="Concise project-planning advice returned by the assistant.",
-        examples=[
-            "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
-        ],
-    )
-
-
 @app.post(
     "/ai/ask",
-    response_model=AskResponse,
+    response_model=AIAnswer,
     tags=["AI"],
     summary="Ask the TaskFlow project assistant",
     description=(
         "Sends an authenticated, length-limited project-planning question to the "
-        "configured LLM provider and returns only its text answer. Application "
+        "configured LLM provider and returns a validated structured document: "
+        "Markdown ``answer`` text, the real ``source_refs`` used (empty when "
+        "there are none), and a short ``uncertainty`` note. Application "
         "instructions are sent separately from user input. Prompts, answers, API "
         "keys, and raw provider responses are never logged or returned. A Bearer "
         "token is required so anonymous callers cannot spend provider credits."
     ),
-    response_description="The assistant's project-planning advice.",
+    response_description=(
+        "The assistant's Markdown answer, its real sources, and any uncertainty."
+    ),
     responses={
         401: UNAUTHORIZED_RESPONSE,
         422: VALIDATION_RESPONSE,
@@ -1674,18 +1659,19 @@ async def ask_ai(
     ask: AskRequest,
     current_user: CurrentUser,
     ai_service: Annotated[AIService, Depends(get_ai_service)],
-):
+) -> AIAnswer:
     """Answer one project-planning question through the AI service.
 
-    Authentication is required to prevent anonymous provider spend. The route
-    maps the service's safe domain errors to ordinary ``{"detail": ...}``
-    responses and never forwards provider messages or exception text.
+    Authentication is required to prevent anonymous provider spend. The service
+    parses and validates the provider's structured output with Pydantic before
+    returning it, and the route maps safe domain errors to ordinary
+    ``{"detail": ...}`` responses without forwarding provider messages or
+    exception text.
     """
     try:
-        answer = await ai_service.ask(ask.prompt)
+        return await ai_service.ask(ask.prompt)
     except AIServiceError as exc:
         raise HTTPException(
             status_code=exc.status_code,
             detail=exc.public_detail,
         ) from None
-    return AskResponse(answer=answer)

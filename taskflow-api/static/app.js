@@ -1,17 +1,22 @@
 /* TaskFlow AI — browser client
  *
  * The access token lives in sessionStorage for this tab only and is attached
- * automatically to protected API calls. Messages are rendered with textContent;
- * model and user text are never interpreted as HTML.
+ * automatically to protected API calls. Assistant answers are parsed from a
+ * small, safe Markdown subset into DOM text nodes; model and user text are
+ * never assigned to innerHTML. Conversations are stored in localStorage and
+ * are never sent to the server.
  */
 (() => {
     "use strict";
 
     const TOKEN_KEY = "taskflow.ai.token";
     const EMAIL_KEY = "taskflow.ai.email";
-    const MESSAGES_KEY = "taskflow.ai.messages";
+    const THEME_KEY = "taskflow.ai.theme";
+    const HISTORY_KEY_PREFIX = "taskflow.ai.history.v1";
     const MAX_PROMPT = 2000;
     const MAX_STORED_MESSAGES = 60;
+    const MAX_CONVERSATIONS = 50;
+    const SVG_NS = "http://www.w3.org/2000/svg";
 
     const $ = (id) => document.getElementById(id);
 
@@ -37,8 +42,7 @@
         sidebarBackdrop: $("sidebar-backdrop"),
         menuButton: $("menu-button"),
         newChat: $("new-chat"),
-        currentConversation: $("current-conversation"),
-        conversationMeta: $("conversation-meta"),
+        conversationList: $("conversation-list"),
         logoutButton: $("logout-button"),
         userEmail: $("user-email"),
         userAvatar: $("user-avatar"),
@@ -57,7 +61,8 @@
 
     let token = readStorage(TOKEN_KEY);
     let userEmail = readStorage(EMAIL_KEY) || "";
-    let messages = loadMessages();
+    let conversations = [];
+    let activeConversationId = null;
     let isSending = false;
     let authBusy = false;
     let activeAuthMode = "login";
@@ -101,36 +106,725 @@
         }
     }
 
-    function loadMessages() {
+    function readLocal(key) {
         try {
-            const parsed = JSON.parse(readStorage(MESSAGES_KEY) || "[]");
+            return window.localStorage.getItem(key);
+        } catch {
+            return null;
+        }
+    }
+
+    function writeLocal(key, value) {
+        try {
+            window.localStorage.setItem(key, value);
+        } catch {
+            /* Private browsing or a full quota leaves the session usable. */
+        }
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Theme                                                             */
+    /* ---------------------------------------------------------------- */
+
+    function applyTheme(theme, { persist = false } = {}) {
+        const isDark = theme === "dark";
+        document.documentElement.dataset.theme = isDark ? "dark" : "light";
+
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            meta.content = isDark ? "#121319" : "#f6f7fb";
+        }
+
+        const label = isDark ? "Switch to light mode" : "Switch to dark mode";
+        for (const button of document.querySelectorAll("[data-theme-toggle]")) {
+            button.setAttribute("aria-label", label);
+            button.setAttribute("aria-pressed", String(isDark));
+            button.title = label;
+        }
+
+        if (persist) {
+            writeLocal(THEME_KEY, isDark ? "dark" : "light");
+        }
+    }
+
+    function initTheme() {
+        const stored = readLocal(THEME_KEY);
+        const prefersDark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const theme =
+            stored === "dark" ||
+            (stored !== "light" && stored !== "dark" && prefersDark)
+                ? "dark"
+                : "light";
+        applyTheme(theme);
+    }
+
+    function toggleTheme() {
+        const next =
+            document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        applyTheme(next, { persist: true });
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Conversation history (localStorage, this browser only)            */
+    /* ---------------------------------------------------------------- */
+
+    function historyKey() {
+        return `${HISTORY_KEY_PREFIX}:${(userEmail || "guest").toLowerCase()}`;
+    }
+
+    function activeHistoryKey() {
+        return `${HISTORY_KEY_PREFIX}.active:${(
+            userEmail || "guest"
+        ).toLowerCase()}`;
+    }
+
+    function newConversationId() {
+        if (
+            window.crypto &&
+            typeof window.crypto.randomUUID === "function"
+        ) {
+            return window.crypto.randomUUID();
+        }
+        return `c-${Date.now().toString(36)}-${Math.random()
+            .toString(36)
+            .slice(2, 10)}`;
+    }
+
+    function createConversation() {
+        return {
+            id: newConversationId(),
+            title: "New conversation",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            messages: [],
+        };
+    }
+
+    function currentConversation() {
+        return (
+            conversations.find(
+                (conversation) => conversation.id === activeConversationId
+            ) || null
+        );
+    }
+
+    function currentMessages() {
+        const conversation = currentConversation();
+        return conversation ? conversation.messages : [];
+    }
+
+    function normalizeMessage(message) {
+        if (
+            !message ||
+            (message.role !== "user" && message.role !== "assistant") ||
+            typeof message.text !== "string" ||
+            !message.text.trim()
+        ) {
+            return null;
+        }
+        const normalized = {
+            role: message.role,
+            text: message.text,
+            at: Number.isFinite(message.at) ? message.at : Date.now(),
+        };
+        if (message.role === "assistant") {
+            normalized.sourceRefs = Array.isArray(message.sourceRefs)
+                ? message.sourceRefs
+                      .filter(
+                          (reference) =>
+                              typeof reference === "string" &&
+                              reference.trim().length > 0
+                      )
+                      .map((reference) => reference.trim())
+                : [];
+            normalized.uncertainty =
+                typeof message.uncertainty === "string"
+                    ? message.uncertainty.trim()
+                    : "";
+        }
+        return normalized;
+    }
+
+    function normalizeConversation(value) {
+        if (!value || typeof value !== "object") {
+            return null;
+        }
+        const messages = Array.isArray(value.messages)
+            ? value.messages
+                  .map(normalizeMessage)
+                  .filter(Boolean)
+                  .slice(-MAX_STORED_MESSAGES)
+            : [];
+        return {
+            id:
+                typeof value.id === "string" && value.id
+                    ? value.id
+                    : newConversationId(),
+            title:
+                typeof value.title === "string" && value.title.trim()
+                    ? value.title.trim()
+                    : deriveTitle(messages),
+            createdAt: Number.isFinite(value.createdAt)
+                ? value.createdAt
+                : Date.now(),
+            updatedAt: Number.isFinite(value.updatedAt)
+                ? value.updatedAt
+                : Date.now(),
+            messages,
+        };
+    }
+
+    function readConversations() {
+        try {
+            const parsed = JSON.parse(readLocal(historyKey()) || "[]");
             if (!Array.isArray(parsed)) {
                 return [];
             }
             return parsed
-                .filter(
-                    (message) =>
-                        message &&
-                        (message.role === "user" || message.role === "assistant") &&
-                        typeof message.text === "string" &&
-                        message.text.trim().length > 0
-                )
-                .slice(-MAX_STORED_MESSAGES)
-                .map((message) => ({
-                    role: message.role,
-                    text: message.text,
-                    at: Number.isFinite(message.at) ? message.at : Date.now(),
-                }));
+                .map(normalizeConversation)
+                .filter(Boolean)
+                .slice(-MAX_CONVERSATIONS);
         } catch {
             return [];
         }
     }
 
-    function saveMessages() {
-        writeStorage(
-            MESSAGES_KEY,
-            JSON.stringify(messages.slice(-MAX_STORED_MESSAGES))
+    function persistHistory() {
+        let keep = conversations.filter(
+            (conversation) =>
+                conversation.messages.length > 0 ||
+                conversation.id === activeConversationId
         );
+        if (keep.length > MAX_CONVERSATIONS) {
+            const active = keep.find(
+                (conversation) => conversation.id === activeConversationId
+            );
+            keep = keep.slice(-MAX_CONVERSATIONS);
+            if (active && !keep.includes(active)) {
+                keep[0] = active;
+            }
+        }
+        conversations = keep;
+        writeLocal(historyKey(), JSON.stringify(keep));
+        if (activeConversationId) {
+            writeLocal(activeHistoryKey(), activeConversationId);
+        }
+    }
+
+    function loadHistoryForUser() {
+        conversations = readConversations();
+        const storedActive = readLocal(activeHistoryKey());
+        if (
+            storedActive &&
+            conversations.some(
+                (conversation) => conversation.id === storedActive
+            )
+        ) {
+            activeConversationId = storedActive;
+        } else {
+            const newest = [...conversations].sort(
+                (a, b) => b.updatedAt - a.updatedAt
+            )[0];
+            activeConversationId = newest ? newest.id : null;
+        }
+
+        if (!conversations.length) {
+            const conversation = createConversation();
+            conversations.push(conversation);
+            activeConversationId = conversation.id;
+        }
+        persistHistory();
+    }
+
+    function resetHistoryState() {
+        /* Keep the browser's saved copy; only the visible session is cleared. */
+        conversations = [];
+        activeConversationId = null;
+    }
+
+    function deriveTitle(messages) {
+        const firstUser = messages.find((message) => message.role === "user");
+        if (!firstUser) {
+            return "New conversation";
+        }
+        const text = firstUser.text.replace(/\s+/g, " ").trim();
+        return text.length > 46 ? `${text.slice(0, 46).trimEnd()}…` : text;
+    }
+
+    function formatCount(count) {
+        if (count === 0) {
+            return "No messages yet";
+        }
+        return `${count} ${count === 1 ? "message" : "messages"}`;
+    }
+
+    function conversationIcon() {
+        const span = document.createElement("span");
+        span.className = "conversation-icon";
+        span.setAttribute("aria-hidden", "true");
+        const svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.9");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute(
+            "d",
+            "M21 11.5a8.4 8.4 0 01-9 8.4 9 9 0 01-3.8-.8L3 21l1.9-5A8.4 8.4 0 0112 3a8.4 8.4 0 019 8.5z"
+        );
+        svg.append(path);
+        span.append(svg);
+        return span;
+    }
+
+    function renderConversationList() {
+        if (!elements.conversationList) {
+            return;
+        }
+        elements.conversationList.replaceChildren();
+        const sorted = [...conversations].sort(
+            (a, b) => b.updatedAt - a.updatedAt
+        );
+
+        for (const conversation of sorted) {
+            const item = document.createElement("div");
+            item.className = "conversation-item";
+
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "conversation";
+            if (conversation.id === activeConversationId) {
+                button.classList.add("is-active");
+                button.setAttribute("aria-current", "true");
+            }
+
+            const copy = document.createElement("span");
+            copy.className = "conversation-copy";
+            const title = document.createElement("span");
+            title.className = "conversation-title";
+            title.textContent = conversation.title || "New conversation";
+            const meta = document.createElement("span");
+            meta.className = "conversation-meta";
+            meta.textContent = formatCount(conversation.messages.length);
+            copy.append(title, meta);
+            button.append(conversationIcon(), copy);
+            button.addEventListener("click", () => {
+                selectConversation(conversation.id);
+            });
+
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "conversation-delete";
+            remove.setAttribute(
+                "aria-label",
+                `Delete conversation: ${conversation.title || "New conversation"}`
+            );
+            remove.title = "Delete conversation";
+            remove.textContent = "×";
+            remove.addEventListener("click", (event) => {
+                event.stopPropagation();
+                deleteConversation(conversation.id);
+            });
+
+            item.append(button, remove);
+            elements.conversationList.append(item);
+        }
+    }
+
+    function selectConversation(id) {
+        if (id === activeConversationId) {
+            closeSidebar();
+            return;
+        }
+        if (isSending) {
+            toast("Wait for the current response first.");
+            return;
+        }
+        const conversation = conversations.find(
+            (candidate) => candidate.id === id
+        );
+        if (!conversation) {
+            return;
+        }
+        activeConversationId = id;
+        persistHistory();
+        hideAlert(elements.chatAlert);
+        renderMessages();
+        renderConversationList();
+        closeSidebar();
+        elements.prompt.focus();
+    }
+
+    function deleteConversation(id) {
+        if (isSending) {
+            toast("Wait for the current response first.");
+            return;
+        }
+        const index = conversations.findIndex(
+            (conversation) => conversation.id === id
+        );
+        if (index === -1) {
+            return;
+        }
+        conversations.splice(index, 1);
+
+        if (activeConversationId === id) {
+            const next = [...conversations].sort(
+                (a, b) => b.updatedAt - a.updatedAt
+            )[0];
+            if (next) {
+                activeConversationId = next.id;
+            } else {
+                const conversation = createConversation();
+                conversations.push(conversation);
+                activeConversationId = conversation.id;
+            }
+            hideAlert(elements.chatAlert);
+            renderMessages();
+        }
+
+        persistHistory();
+        renderConversationList();
+        toast("Conversation deleted");
+    }
+
+    function startNewConversation() {
+        if (isSending) {
+            toast("Wait for the current response first.");
+            return;
+        }
+        const current = currentConversation();
+        if (current && current.messages.length === 0) {
+            closeSidebar();
+            elements.prompt.focus();
+            return;
+        }
+
+        const conversation = createConversation();
+        conversations.push(conversation);
+        activeConversationId = conversation.id;
+        persistHistory();
+        hideAlert(elements.chatAlert);
+        renderMessages();
+        renderConversationList();
+        closeSidebar();
+        elements.prompt.focus();
+        toast("Started a new conversation");
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Safe Markdown rendering                                           */
+    /* ---------------------------------------------------------------- */
+
+    const NAMED_ENTITIES = {
+        amp: "&",
+        lt: "<",
+        gt: ">",
+        quot: '"',
+        apos: "'",
+        nbsp: " ",
+    };
+
+    function decodeEntities(text) {
+        return text.replace(
+            /&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]+);/gi,
+            (match, entity) => {
+                const lower = entity.toLowerCase();
+                let code = null;
+                if (lower.startsWith("#x")) {
+                    code = Number.parseInt(lower.slice(2), 16);
+                } else if (lower.startsWith("#")) {
+                    code = Number.parseInt(lower.slice(1), 10);
+                }
+                if (code !== null) {
+                    return Number.isFinite(code) && code >= 1 && code <= 0x10ffff
+                        ? String.fromCodePoint(code)
+                        : match;
+                }
+                return Object.prototype.hasOwnProperty.call(
+                    NAMED_ENTITIES,
+                    lower
+                )
+                    ? NAMED_ENTITIES[lower]
+                    : match;
+            }
+        );
+    }
+
+    function normalizeMarkdownText(source) {
+        let text = String(source ?? "");
+        text = text.replace(/\r\n?/g, "\n");
+        text = decodeEntities(text);
+        /* Undo escapes that models add before Markdown punctuation. */
+        text = text.replace(/\\([\\`*_{}\[\]()#+\-.!>|~])/g, "$1");
+        text = text.replace(/ /g, " ");
+        text = text.replace(/\n{3,}/g, "\n\n");
+        return text;
+    }
+
+    function appendTextWithBreaks(parent, text) {
+        const parts = text.split("\n");
+        parts.forEach((part, index) => {
+            if (index > 0) {
+                parent.append(document.createElement("br"));
+            }
+            if (part) {
+                parent.append(document.createTextNode(part));
+            }
+        });
+    }
+
+    const INLINE_TOKEN =
+        /(\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_)/;
+
+    function appendEmphasis(parent, text) {
+        let rest = text;
+        while (rest) {
+            const match = rest.match(INLINE_TOKEN);
+            if (!match || match.index === undefined) {
+                appendTextWithBreaks(parent, rest);
+                break;
+            }
+            if (match.index > 0) {
+                appendTextWithBreaks(parent, rest.slice(0, match.index));
+            }
+            const token = match[0];
+            let element;
+            if (token.startsWith("**") || token.startsWith("__")) {
+                element = document.createElement("strong");
+                appendEmphasis(element, token.slice(2, -2));
+            } else if (token.startsWith("~~")) {
+                element = document.createElement("del");
+                appendEmphasis(element, token.slice(2, -2));
+            } else {
+                element = document.createElement("em");
+                appendEmphasis(element, token.slice(1, -1));
+            }
+            parent.append(element);
+            rest = rest.slice(match.index + token.length);
+        }
+    }
+
+    function appendInline(parent, text) {
+        const parts = text.split(/(`[^`\n]+`)/g);
+        for (const part of parts) {
+            if (!part) {
+                continue;
+            }
+            if (
+                part.length >= 2 &&
+                part.startsWith("`") &&
+                part.endsWith("`")
+            ) {
+                const code = document.createElement("code");
+                code.textContent = part.slice(1, -1);
+                parent.append(code);
+            } else {
+                appendEmphasis(parent, part);
+            }
+        }
+    }
+
+    function renderListItemContent(item, text) {
+        const task = text.match(/^\[( |x|X)\]\s+(.*)$/);
+        if (!task) {
+            appendInline(item, text);
+            return;
+        }
+        item.classList.add("task-item");
+        const box = document.createElement("span");
+        box.className = "task-box";
+        box.setAttribute("aria-hidden", "true");
+        if (task[1].toLowerCase() === "x") {
+            box.classList.add("is-checked");
+            box.textContent = "✓";
+        }
+        const label = document.createElement("span");
+        label.className = "task-label";
+        appendInline(label, task[2]);
+        item.append(box, label);
+    }
+
+    function listItemMatch(line) {
+        const ordered = line.match(/^(\s*)(\d{1,9})[.)]\s+(.*)$/);
+        if (ordered) {
+            return {
+                ordered: true,
+                indent: ordered[1].replace(/\t/g, "    ").length,
+                text: ordered[3],
+            };
+        }
+        const unordered = line.match(/^(\s*)[-*+]\s+(.*)$/);
+        if (unordered) {
+            return {
+                ordered: false,
+                indent: unordered[1].replace(/\t/g, "    ").length,
+                text: unordered[2],
+            };
+        }
+        return null;
+    }
+
+    function buildList(items, index, indent) {
+        const first = items[index];
+        const list = document.createElement(first.ordered ? "ol" : "ul");
+        while (index < items.length) {
+            const entry = items[index];
+            if (entry.indent !== indent || entry.ordered !== first.ordered) {
+                break;
+            }
+            const item = document.createElement("li");
+            renderListItemContent(item, entry.text);
+            index += 1;
+            if (index < items.length && items[index].indent > indent) {
+                const child = buildList(items, index, items[index].indent);
+                item.append(child.element);
+                index = child.nextIndex;
+            }
+            list.append(item);
+        }
+        return { element: list, nextIndex: index };
+    }
+
+    function parseList(lines, startIndex) {
+        const items = [];
+        let index = startIndex;
+        while (index < lines.length) {
+            const match = listItemMatch(lines[index]);
+            if (match) {
+                items.push(match);
+                index += 1;
+                continue;
+            }
+            if (
+                !lines[index].trim() &&
+                index + 1 < lines.length &&
+                listItemMatch(lines[index + 1])
+            ) {
+                index += 1;
+                continue;
+            }
+            break;
+        }
+        const baseIndent = Math.min(...items.map((item) => item.indent));
+        const built = buildList(items, 0, baseIndent);
+        return { element: built.element, nextIndex: index };
+    }
+
+    function renderMarkdown(source) {
+        const root = document.createElement("div");
+        root.className = "markdown";
+        const lines = normalizeMarkdownText(source).split("\n");
+        let index = 0;
+        let paragraph = [];
+
+        const flushParagraph = () => {
+            if (!paragraph.length) {
+                return;
+            }
+            const element = document.createElement("p");
+            appendInline(element, paragraph.join("\n"));
+            root.append(element);
+            paragraph = [];
+        };
+
+        while (index < lines.length) {
+            const line = lines[index];
+
+            const fence = line.match(/^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/);
+            if (fence) {
+                flushParagraph();
+                const marker = fence[1][0];
+                const minimum = fence[1].length;
+                const language = fence[2] || "";
+                const codeLines = [];
+                index += 1;
+                while (index < lines.length) {
+                    const close = lines[index].match(
+                        /^\s{0,3}(`{3,}|~{3,})\s*$/
+                    );
+                    if (
+                        close &&
+                        close[1][0] === marker &&
+                        close[1].length >= minimum
+                    ) {
+                        index += 1;
+                        break;
+                    }
+                    codeLines.push(lines[index]);
+                    index += 1;
+                }
+                const pre = document.createElement("pre");
+                const code = document.createElement("code");
+                if (language) {
+                    code.className = `language-${language}`;
+                }
+                code.textContent = codeLines.join("\n");
+                pre.append(code);
+                root.append(pre);
+                continue;
+            }
+
+            if (!line.trim()) {
+                flushParagraph();
+                index += 1;
+                continue;
+            }
+
+            if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+                flushParagraph();
+                root.append(document.createElement("hr"));
+                index += 1;
+                continue;
+            }
+
+            const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+            if (heading) {
+                flushParagraph();
+                const level = Math.min(heading[1].length + 1, 6);
+                const element = document.createElement(`h${level}`);
+                appendInline(element, heading[2]);
+                root.append(element);
+                index += 1;
+                continue;
+            }
+
+            if (listItemMatch(line)) {
+                flushParagraph();
+                const list = parseList(lines, index);
+                root.append(list.element);
+                index = list.nextIndex;
+                continue;
+            }
+
+            if (/^\s{0,3}>\s?/.test(line)) {
+                flushParagraph();
+                const quoteLines = [];
+                while (
+                    index < lines.length &&
+                    /^\s{0,3}>\s?/.test(lines[index])
+                ) {
+                    quoteLines.push(
+                        lines[index].replace(/^\s{0,3}>\s?/, "")
+                    );
+                    index += 1;
+                }
+                const quote = document.createElement("blockquote");
+                appendInline(quote, quoteLines.join("\n"));
+                root.append(quote);
+                continue;
+            }
+
+            paragraph.push(line);
+            index += 1;
+        }
+
+        flushParagraph();
+        return root;
     }
 
     /* ---------------------------------------------------------------- */
@@ -282,11 +976,6 @@
         removeStorage(EMAIL_KEY);
     }
 
-    function clearStoredMessages() {
-        messages = [];
-        removeStorage(MESSAGES_KEY);
-    }
-
     function setAuthMode(mode, { focus = false } = {}) {
         activeAuthMode = mode;
         const isLogin = mode === "login";
@@ -339,8 +1028,12 @@
         elements.userAvatar.textContent = (userEmail || "T")
             .charAt(0)
             .toUpperCase();
+
+        if (!activeConversationId) {
+            loadHistoryForUser();
+        }
         renderMessages();
-        updateConversationMeta();
+        renderConversationList();
         updateComposer();
     }
 
@@ -381,6 +1074,9 @@
         elements.loginPassword.value = "";
         elements.registerPassword.value = "";
         elements.registerConfirm.value = "";
+        conversations = [];
+        activeConversationId = null;
+        loadHistoryForUser();
         showWorkspace();
         toast("Signed in");
     }
@@ -486,13 +1182,13 @@
         sessionVersion += 1;
         setSending(false);
         clearStoredAuth();
-        clearStoredMessages();
+        resetHistoryState();
         elements.messages.replaceChildren();
         elements.emptyState.hidden = false;
         elements.typing.hidden = true;
         hideAlert(elements.chatAlert);
         elements.prompt.value = "";
-        updateConversationMeta();
+        renderConversationList();
         updateComposer();
         showAuth("You have been signed out.", "info", { focus: false });
     }
@@ -501,19 +1197,19 @@
         sessionVersion += 1;
         setSending(false);
         clearStoredAuth();
-        clearStoredMessages();
+        resetHistoryState();
         elements.messages.replaceChildren();
         elements.emptyState.hidden = false;
         elements.typing.hidden = true;
         hideAlert(elements.chatAlert);
         elements.prompt.value = "";
-        updateConversationMeta();
+        renderConversationList();
         updateComposer();
         showAuth("Your session expired. Please sign in again.", "info");
     }
 
     /* ---------------------------------------------------------------- */
-    /* Conversations                                                     */
+    /* Messages                                                          */
     /* ---------------------------------------------------------------- */
 
     function formatTime(timestamp) {
@@ -525,6 +1221,48 @@
         } catch {
             return "";
         }
+    }
+
+    function appendAnswerNotes(container, message) {
+        const references = Array.isArray(message.sourceRefs)
+            ? message.sourceRefs
+            : [];
+        const uncertainty =
+            typeof message.uncertainty === "string"
+                ? message.uncertainty.trim()
+                : "";
+        if (!references.length && !uncertainty) {
+            return;
+        }
+
+        const notes = document.createElement("div");
+        notes.className = "answer-notes";
+
+        if (references.length) {
+            const label = document.createElement("p");
+            label.className = "answer-note-label";
+            label.textContent = "Sources";
+            const list = document.createElement("ul");
+            list.className = "answer-source-list";
+            for (const reference of references) {
+                const item = document.createElement("li");
+                item.textContent = reference;
+                list.append(item);
+            }
+            notes.append(label, list);
+        }
+
+        if (uncertainty) {
+            const note = document.createElement("p");
+            note.className = "answer-note";
+            const label = document.createElement("span");
+            label.className = "answer-note-label";
+            label.textContent = "Uncertainty";
+            note.append(label, document.createTextNode(uncertainty));
+            notes.append(note);
+        }
+
+        container.append(notes);
     }
 
     function createMessageElement(message) {
@@ -541,7 +1279,12 @@
 
         const bubble = document.createElement("div");
         bubble.className = "message-bubble";
-        bubble.textContent = message.text;
+        if (message.role === "assistant") {
+            bubble.append(renderMarkdown(message.text));
+            appendAnswerNotes(bubble, message);
+        } else {
+            bubble.textContent = message.text;
+        }
 
         const meta = document.createElement("span");
         meta.className = "message-meta";
@@ -554,36 +1297,43 @@
         return article;
     }
 
-    function updateConversationMeta() {
-        if (messages.length === 0) {
-            elements.conversationMeta.textContent = "No messages yet";
-            return;
-        }
-        elements.conversationMeta.textContent = `${messages.length} ${
-            messages.length === 1 ? "message" : "messages"
-        }`;
-    }
-
     function renderMessages() {
         elements.messages.replaceChildren();
         const fragment = document.createDocumentFragment();
+        const messages = currentMessages();
         for (const message of messages) {
             fragment.append(createMessageElement(message));
         }
         elements.messages.append(fragment);
         elements.emptyState.hidden = messages.length > 0;
-        updateConversationMeta();
     }
 
     function appendMessage(message) {
-        messages.push(message);
-        if (messages.length > MAX_STORED_MESSAGES) {
-            messages = messages.slice(-MAX_STORED_MESSAGES);
+        let conversation = currentConversation();
+        if (!conversation) {
+            conversation = createConversation();
+            conversations.push(conversation);
+            activeConversationId = conversation.id;
         }
-        saveMessages();
+
+        conversation.messages.push(message);
+        if (conversation.messages.length > MAX_STORED_MESSAGES) {
+            conversation.messages = conversation.messages.slice(
+                -MAX_STORED_MESSAGES
+            );
+        }
+        conversation.updatedAt = message.at;
+        if (
+            conversation.title === "New conversation" &&
+            message.role === "user"
+        ) {
+            conversation.title = deriveTitle([message]);
+        }
+
+        persistHistory();
         elements.emptyState.hidden = true;
         elements.messages.append(createMessageElement(message));
-        updateConversationMeta();
+        renderConversationList();
     }
 
     function clearConversation({ announce = true } = {}) {
@@ -591,13 +1341,19 @@
             toast("Wait for the current response first.");
             return;
         }
-        messages = [];
-        removeStorage(MESSAGES_KEY);
+        const conversation = currentConversation();
+        if (!conversation) {
+            return;
+        }
+        conversation.messages = [];
+        conversation.title = "New conversation";
+        conversation.updatedAt = Date.now();
+        persistHistory();
         elements.messages.replaceChildren();
         elements.emptyState.hidden = false;
         elements.typing.hidden = true;
         hideAlert(elements.chatAlert);
-        updateConversationMeta();
+        renderConversationList();
         elements.prompt.focus();
         if (announce) {
             toast("Conversation cleared");
@@ -676,6 +1432,17 @@
             appendMessage({
                 role: "assistant",
                 text: data.answer.trim(),
+                sourceRefs: Array.isArray(data.source_refs)
+                    ? data.source_refs.filter(
+                          (reference) =>
+                              typeof reference === "string" &&
+                              reference.trim().length > 0
+                      )
+                    : [],
+                uncertainty:
+                    typeof data.uncertainty === "string"
+                        ? data.uncertainty.trim()
+                        : "",
                 at: Date.now(),
             });
             scrollToBottom();
@@ -802,15 +1569,14 @@
 
         elements.logoutButton.addEventListener("click", handleLogout);
         elements.clearChat.addEventListener("click", () => clearConversation());
-        elements.newChat.addEventListener("click", () => {
-            closeSidebar();
-            clearConversation({ announce: false });
-            toast("Started a new conversation");
-        });
+        elements.newChat.addEventListener("click", startNewConversation);
+
+        for (const button of document.querySelectorAll("[data-theme-toggle]")) {
+            button.addEventListener("click", toggleTheme);
+        }
 
         elements.menuButton.addEventListener("click", toggleSidebar);
         elements.sidebarBackdrop.addEventListener("click", () => closeSidebar({ restoreFocus: true }));
-        elements.currentConversation.addEventListener("click", () => closeSidebar());
 
         for (const button of document.querySelectorAll("[data-prompt]")) {
             button.addEventListener("click", () => {
@@ -833,6 +1599,7 @@
     }
 
     async function boot() {
+        initTheme();
         bindEvents();
         setAuthMode("login", { focus: false });
         updateComposer();
@@ -849,19 +1616,20 @@
             }
             userEmail = profile.email;
             writeStorage(EMAIL_KEY, userEmail);
+            loadHistoryForUser();
             showWorkspace();
         } catch (error) {
             if (error.status === 401) {
                 clearStoredAuth();
-                clearStoredMessages();
+                resetHistoryState();
                 elements.messages.replaceChildren();
                 elements.emptyState.hidden = false;
-                updateConversationMeta();
                 showAuth("Your session expired. Please sign in again.", "info", {
                     focus: false,
                 });
             } else {
                 // Keep the token: the API may simply be unreachable right now.
+                loadHistoryForUser();
                 showWorkspace();
                 showChatAlert(
                     "We could not verify your session. Check your connection, then try sending a message.",

@@ -1169,7 +1169,7 @@
           "AI"
         ],
         "summary": "Ask the TaskFlow project assistant",
-        "description": "Sends an authenticated, length-limited project-planning question to the configured LLM provider and returns only its text answer. Application instructions are sent separately from user input. Prompts, answers, API keys, and raw provider responses are never logged or returned. A Bearer token is required so anonymous callers cannot spend provider credits.",
+        "description": "Sends an authenticated, length-limited project-planning question to the configured LLM provider and returns a validated structured document: Markdown ``answer`` text, the real ``source_refs`` used (empty when there are none), and a short ``uncertainty`` note. Application instructions are sent separately from user input. Prompts, answers, API keys, and raw provider responses are never logged or returned. A Bearer token is required so anonymous callers cannot spend provider credits.",
         "operationId": "ask_ai_ai_ask_post",
         "requestBody": {
           "content": {
@@ -1183,11 +1183,11 @@
         },
         "responses": {
           "200": {
-            "description": "The assistant's project-planning advice.",
+            "description": "The assistant's Markdown answer, its real sources, and any uncertainty.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AskResponse"
+                  "$ref": "#/components/schemas/AIAnswer"
                 }
               }
             }
@@ -1269,6 +1269,41 @@
   },
   "components": {
     "schemas": {
+      "AIAnswer": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "title": "Answer",
+            "description": "Readable Markdown document content. Use headings, paragraphs, lists, and fenced code blocks where useful."
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Refs",
+            "description": "Real sources used for the answer. Empty when no actual sources are available; citations must never be invented."
+          },
+          "uncertainty": {
+            "type": "string",
+            "title": "Uncertainty",
+            "description": "Short explanation of uncertainty, assumptions, or limitations. An empty string means there is nothing notable to add."
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer",
+          "source_refs",
+          "uncertainty"
+        ],
+        "title": "AIAnswer",
+        "description": "The validated structured document returned by the assistant.",
+        "example": {
+          "answer": "## Release checklist\n\n1. Freeze the scope.\n2. Run the verification pass.\n3. Publish the release notes.\n",
+          "source_refs": [],
+          "uncertainty": "Assumes the release window and owners are unchanged."
+        }
+      },
       "AskRequest": {
         "properties": {
           "prompt": {
@@ -1290,27 +1325,6 @@
         "description": "Untrusted user input for the project assistant.",
         "example": {
           "prompt": "Suggest a three-step plan for finishing a release checklist."
-        }
-      },
-      "AskResponse": {
-        "properties": {
-          "answer": {
-            "type": "string",
-            "title": "Answer",
-            "description": "Concise project-planning advice returned by the assistant.",
-            "examples": [
-              "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "answer"
-        ],
-        "title": "AskResponse",
-        "description": "Clean assistant response; no provider metadata is exposed.",
-        "example": {
-          "answer": "1. Freeze scope. 2. Verify the release checklist. 3. Ship."
         }
       },
       "Body_login_auth_login_post": {
