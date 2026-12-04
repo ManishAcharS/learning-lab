@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="TaskFlow AI — a focused assistant for planning and shipping your work.">
+    <meta name="theme-color" content="#f6f7fb">
+    <title>TaskFlow AI</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%235c5ce0'/%3E%3Cpath d='M9 17.5l4.2 4.2L23 11.6' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div id="app-shell" class="app-shell">
+        <div id="boot-screen" class="boot-screen" aria-hidden="true">
+            <div class="brand brand--dark">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                </span>
+                <span class="brand-name">TaskFlow <span>AI</span></span>
+            </div>
+            <span class="boot-spinner" aria-hidden="true"></span>
+        </div>
+
+        <!-- Authentication -->
+        <section id="auth-view" class="auth-view" aria-labelledby="auth-heading" hidden>
+            <div class="auth-brand">
+                <div class="brand brand--light">
+                    <span class="brand-mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                    </span>
+                    <span class="brand-name">TaskFlow <span>AI</span></span>
+                </div>
+
+                <div class="auth-brand-copy">
+                    <p class="eyebrow">Your work, clarified</p>
+                    <h1>Plan clearly.<br>Ship confidently.</h1>
+                    <p class="auth-brand-lede">
+                        A focused AI assistant for breaking down releases, untangling
+                        priorities, and turning a busy week into a clear next step.
+                    </p>
+                </div>
+
+                <ul class="auth-benefits">
+                    <li>
+                        <span class="benefit-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/></svg>
+                        </span>
+                        <span>Private to your signed-in session</span>
+                    </li>
+                    <li>
+                        <span class="benefit-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5a2 2 0 012-2h9l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M14 3v6h6M8 14h8M8 18h5"/></svg>
+                        </span>
+                        <span>Practical plans, not generic advice</span>
+                    </li>
+                    <li>
+                        <span class="benefit-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg>
+                        </span>
+                        <span>Fast responses from Gemini</span>
+                    </li>
+                </ul>
+
+                <p class="auth-brand-foot">Built on the TaskFlow API.</p>
+            </div>
+
+            <div class="auth-panel">
+                <div class="auth-card">
+                    <div class="brand brand--dark auth-card-brand">
+                        <span class="brand-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                        </span>
+                        <span class="brand-name">TaskFlow <span>AI</span></span>
+                    </div>
+
+                    <div class="auth-card-heading">
+                        <h2 id="auth-heading">Welcome back</h2>
+                        <p id="auth-subtitle">Sign in to continue to your workspace.</p>
+                    </div>
+
+                    <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+                        <button type="button" id="login-tab" class="auth-tab is-active" role="tab" aria-selected="true" aria-controls="login-form" tabindex="0">Sign in</button>
+                        <button type="button" id="register-tab" class="auth-tab" role="tab" aria-selected="false" aria-controls="register-form" tabindex="-1">Create account</button>
+                    </div>
+
+                    <div id="auth-alert" class="alert alert--auth" role="alert" hidden></div>
+
+                    <form id="login-form" class="auth-form" role="tabpanel" aria-labelledby="login-tab" novalidate>
+                        <div class="field">
+                            <label for="login-email">Email address</label>
+                            <input id="login-email" name="email" type="email" autocomplete="username" placeholder="you@company.com" required>
+                        </div>
+                        <div class="field">
+                            <label for="login-password">Password</label>
+                            <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+                        </div>
+                        <button type="submit" id="login-submit" class="button button--primary button--block">
+                            <span class="button-label">Sign in</span>
+                            <span class="spinner" aria-hidden="true"></span>
+                        </button>
+                    </form>
+
+                    <form id="register-form" class="auth-form" role="tabpanel" aria-labelledby="register-tab" novalidate hidden>
+                        <div class="field">
+                            <label for="register-email">Email address</label>
+                            <input id="register-email" name="email" type="email" autocomplete="username" placeholder="you@company.com" required>
+                        </div>
+                        <div class="field">
+                            <label for="register-password">Password</label>
+                            <input id="register-password" name="password" type="password" autocomplete="new-password" placeholder="At least 8 characters" minlength="8" maxlength="128" required>
+                            <p class="field-hint">Use 8–128 characters. Your password is hashed on the server.</p>
+                        </div>
+                        <div class="field">
+                            <label for="register-confirm">Confirm password</label>
+                            <input id="register-confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Repeat your password" minlength="8" maxlength="128" required>
+                        </div>
+                        <button type="submit" id="register-submit" class="button button--primary button--block">
+                            <span class="button-label">Create account</span>
+                            <span class="spinner" aria-hidden="true"></span>
+                        </button>
+                    </form>
+
+                    <p class="auth-note">Your session token is kept in this browser tab only.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Workspace -->
+        <section id="app-view" class="app-view" aria-label="TaskFlow AI workspace" hidden>
+            <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+            <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
+                <div class="sidebar-top">
+                    <div class="brand brand--dark">
+                        <span class="brand-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                        </span>
+                        <span class="brand-name">TaskFlow <span>AI</span></span>
+                    </div>
+                    <button type="button" id="new-chat" class="button button--new-chat">
+                        <span class="plus" aria-hidden="true">+</span>
+                        New conversation
+                    </button>
+                </div>
+
+                <nav class="sidebar-nav" aria-label="Conversations">
+                    <p class="sidebar-label">This session</p>
+                    <button type="button" id="current-conversation" class="conversation is-active" aria-current="true">
+                        <span class="conversation-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 9 9 0 01-3.8-.8L3 21l1.9-5A8.4 8.4 0 0112 3a8.4 8.4 0 019 8.5z"/></svg>
+                        </span>
+                        <span class="conversation-copy">
+                            <span class="conversation-title">Current chat</span>
+                            <span id="conversation-meta" class="conversation-meta">No messages yet</span>
+                        </span>
+                    </button>
+                </nav>
+
+                <div class="sidebar-prompts">
+                    <p class="sidebar-label">Try asking</p>
+                    <button type="button" class="prompt-shortcut" data-prompt="Help me plan a two-week release checklist.">Plan a release checklist</button>
+                    <button type="button" class="prompt-shortcut" data-prompt="Turn these priorities into a realistic plan for today: finish the API docs, fix pagination, and review the new dashboard.">Prioritize my day</button>
+                    <button type="button" class="prompt-shortcut" data-prompt="Write a concise status update for a project that is slightly behind schedule.">Draft a status update</button>
+                </div>
+
+                <div class="sidebar-footer">
+                    <div class="user-chip">
+                        <span id="user-avatar" class="user-avatar" aria-hidden="true">T</span>
+                        <span class="user-copy">
+                            <span id="user-email" class="user-email">Signed in</span>
+                            <span class="user-plan">TaskFlow account</span>
+                        </span>
+                    </div>
+                    <button type="button" id="logout-button" class="button button--ghost button--small">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+                        Sign out
+                    </button>
+                </div>
+            </aside>
+
+            <main class="workspace">
+                <header class="workspace-header">
+                    <button type="button" id="menu-button" class="icon-button menu-button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                    </button>
+                    <div class="workspace-title">
+                        <h1>Project assistant</h1>
+                        <p><span class="status-dot" aria-hidden="true"></span> Ready to help</p>
+                    </div>
+                    <button type="button" id="clear-chat" class="button button--ghost button--small clear-button">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/></svg>
+                        Clear chat
+                    </button>
+                </header>
+
+                <div id="chat-scroll" class="chat-scroll">
+                    <div id="empty-state" class="empty-state">
+                        <div class="empty-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg>
+                        </div>
+                        <h2>What are you working on?</h2>
+                        <p>Ask for a plan, a prioritization, or a clearer next step. TaskFlow AI keeps the answer practical.</p>
+                        <div class="example-grid" role="group" aria-label="Example prompts">
+                            <button type="button" class="example-card" data-prompt="Help me plan a two-week release checklist.">
+                                <span class="example-tag">Plan</span>
+                                <span class="example-title">Build a release checklist</span>
+                                <span class="example-text">Break a two-week release into clear, ordered steps.</span>
+                            </button>
+                            <button type="button" class="example-card" data-prompt="Turn these priorities into a realistic plan for today: finish the API docs, fix pagination, and review the new dashboard.">
+                                <span class="example-tag">Focus</span>
+                                <span class="example-title">Prioritize my day</span>
+                                <span class="example-text">Turn a messy task list into a realistic sequence.</span>
+                            </button>
+                            <button type="button" class="example-card" data-prompt="Write a concise status update for a project that is slightly behind schedule.">
+                                <span class="example-tag">Write</span>
+                                <span class="example-title">Draft a status update</span>
+                                <span class="example-text">Communicate progress and risk without overexplaining.</span>
+                            </button>
+                            <button type="button" class="example-card" data-prompt="Review this goal and suggest the smallest first step: migrate the team dashboard to the new API.">
+                                <span class="example-tag">Unblock</span>
+                                <span class="example-title">Find the first step</span>
+                                <span class="example-text">Shrink a large goal into something you can start now.</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+
+                    <div id="typing" class="typing-row" hidden>
+                        <span class="message-avatar message-avatar--assistant" aria-hidden="true">AI</span>
+                        <div class="typing-bubble" aria-label="TaskFlow AI is responding">
+                            <span></span><span></span><span></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="composer-area">
+                    <div id="chat-alert" class="alert alert--chat" role="alert" hidden></div>
+                    <form id="composer" class="composer" novalidate>
+                        <label class="visually-hidden" for="prompt">Message TaskFlow AI</label>
+                        <textarea id="prompt" name="prompt" rows="1" maxlength="2000" placeholder="Ask TaskFlow AI to plan, prioritize, or draft…" aria-describedby="composer-hint"></textarea>
+                        <div class="composer-bar">
+                            <span id="char-count" class="char-count" aria-live="polite">0 / 2000</span>
+                            <button type="submit" id="send-button" class="button button--send" disabled>
+                                <span class="button-label">Send</span>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                            </button>
+                        </div>
+                    </form>
+                    <p id="composer-hint" class="composer-hint">Enter to send · Shift+Enter for a new line</p>
+                </div>
+            </main>
+        </section>
+
+        <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <script src="/static/app.js" defer></script>
+</body>
+</html>

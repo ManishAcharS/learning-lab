@@ -26,11 +26,11 @@ from google.genai import _interactions_errors as interaction_errors
 
 from observability import current_request_id, get_logger
 
-GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+GEMINI_API_KEY_ENV_VAR = "Ab8RN6KcvkTgeBXzQRKUmzZvP9CqSPqcaM6DSRrWjWAN8RsdaQ"
 GEMINI_MODEL_ENV_VAR = "GEMINI_MODEL"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_SECONDS = 20.0
-AI_MAX_OUTPUT_TOKENS = 400
+AI_MAX_OUTPUT_TOKENS = 5000
 
 # Application-controlled instructions. User input is always sent separately via
 # the Interactions API ``input`` field, never concatenated into this text.
@@ -124,6 +124,11 @@ class AIService:
     def model(self) -> str:
         """The configured provider model name."""
         return self._model
+
+    @property
+    def is_configured(self) -> bool:
+        """Whether an API key is present, without exposing the key itself."""
+        return bool(self._api_key)
 
     def _get_client(self) -> Client:
         """Create the provider client once per service instance, on demand.

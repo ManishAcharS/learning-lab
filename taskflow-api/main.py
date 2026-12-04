@@ -1,3 +1,4 @@
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
@@ -5,11 +6,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Annotated, Literal
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.staticfiles import StaticFiles
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,7 +26,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ai_service import AIService, AIServiceError, get_ai_service
-from database import get_db, init_db
+from database import (
+    DATABASE_BACKEND,
+    DATABASE_SOURCE,
+    get_db,
+    init_db,
+)
 from deps import (
     AUTHENTICATION_ERROR_DETAIL,
     get_current_active_user,
@@ -55,6 +62,10 @@ from security import create_access_token, hash_password, verify_password
 
 PROJECT_DIR = Path(__file__).resolve().parent
 DOTENV_PATH = PROJECT_DIR / ".env"
+STATIC_DIR = PROJECT_DIR / "static"
+INDEX_FILE = STATIC_DIR / "index.html"
+GEMINI_MODEL_ENV_VAR = "GEMINI_MODEL"
+AI_MODEL_SOURCE = "default"
 
 
 def load_local_environment() -> None:
@@ -63,14 +74,38 @@ def load_local_environment() -> None:
     Docker Compose reads `.env` itself, but a bare ``uvicorn main:app`` does
     not. Loading the project file here makes the documented local workflow work
     while keeping real environment variables and production secrets authoritative.
+
+    The model source is recorded so startup can explain why a process-level
+    ``GEMINI_MODEL`` wins over the project file instead of silently doing so.
     """
+    global AI_MODEL_SOURCE
+
+    process_model = os.getenv(GEMINI_MODEL_ENV_VAR, "").strip()
+    try:
+        file_values = dotenv_values(DOTENV_PATH)
+        file_model = (file_values.get(GEMINI_MODEL_ENV_VAR) or "").strip()
+    except OSError:
+        file_model = ""
+
     load_dotenv(DOTENV_PATH, override=False)
+    configured_model = os.getenv(GEMINI_MODEL_ENV_VAR, "").strip()
+
+    if not configured_model:
+        AI_MODEL_SOURCE = "default"
+    elif process_model and process_model != file_model:
+        AI_MODEL_SOURCE = "process"
+    else:
+        AI_MODEL_SOURCE = "dotenv"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_local_environment()
     configure_logging()
+    # Initialize the cached AI service only after .env and process environment
+    # values are settled, and log the selected model without exposing the key.
+    log_ai_configuration()
+    log_database_configuration()
     # Create missing tables when the application starts. Existing tables are
     # left untouched; create_all does not perform schema migrations.
     init_db()
@@ -125,6 +160,46 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 logger = get_logger()
+
+# The browser UI is served by the same FastAPI process. Mounting assets under
+# /static keeps API routes, /docs, and /openapi.json untouched.
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def serve_app_ui():
+    """Serve the single-page TaskFlow AI browser client."""
+    return FileResponse(INDEX_FILE, media_type="text/html")
+
+
+def log_ai_configuration() -> None:
+    """Log safe AI configuration details after environment loading."""
+    ai_service = get_ai_service()
+    logger.info(
+        "ai.configuration key_configured=%s model=%s model_source=%s",
+        ai_service.is_configured,
+        ai_service.model,
+        AI_MODEL_SOURCE,
+        extra={
+            "ai_model": ai_service.model,
+            "ai_key_configured": ai_service.is_configured,
+            "ai_model_source": AI_MODEL_SOURCE,
+        },
+    )
+
+
+def log_database_configuration() -> None:
+    """Log only the selected database backend and safe source label."""
+    logger.info(
+        "database.configuration backend=%s source=%s",
+        DATABASE_BACKEND,
+        DATABASE_SOURCE,
+        extra={
+            "database_backend": DATABASE_BACKEND,
+            "database_source": DATABASE_SOURCE,
+        },
+    )
+
 
 DATABASE_ERROR_DETAIL = "Database operation failed"
 INTERNAL_ERROR_DETAIL = "Internal server error"

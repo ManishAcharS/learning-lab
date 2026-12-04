@@ -45,3 +45,15 @@ def test_dockerfile_copies_every_runtime_module():
         "Runtime modules are missing from the Dockerfile COPY instruction: "
         f"{sorted(missing)}"
     )
+
+
+def test_dockerfile_copies_the_static_ui():
+    """The image must include the files FastAPI mounts at / and /static."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    joined = re.sub(r"\\\s*\n", " ", text)
+
+    assert re.search(r"COPY[^\n]*\bstatic\b", joined), (
+        "The Dockerfile must copy the static UI directory into the runtime image."
+    )
+    for asset in ("index.html", "styles.css", "app.js"):
+        assert (PROJECT_DIR / "static" / asset).is_file()

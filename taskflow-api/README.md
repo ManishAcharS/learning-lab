@@ -263,14 +263,64 @@ Configuration comes from the environment:
 - `GEMINI_MODEL` — optional Interactions API model name; defaults to
   `gemini-3.5-flash-lite`.
 
-For local `uvicorn` runs, the application loads `taskflow-api/.env` at startup.
-Values already present in the process environment take precedence, and Docker
-Compose continues to load `.env` itself. A missing key still returns `503`
-without constructing a provider client.
+For local `uvicorn` runs, the application loads `taskflow-api/.env` at startup,
+initializes the cached AI service immediately, and logs only
+`ai.configuration key_configured=... model=... model_source=...`. Values already
+present in the process environment take precedence; `model_source=process`
+means a shell or service variable overrode the file even though the file still
+contains a different model. Local startup also logs
+`database.configuration backend=sqlite source=local-default`, so the selected
+backend is visible without exposing a URL.
+
+A shell variable such as `$env:GEMINI_MODEL` is inherited by every process
+started from that PowerShell window. Inspect it in the same window that starts
+Uvicorn, not in a different terminal:
+
+```powershell
+Get-ChildItem Env:GEMINI_MODEL -ErrorAction SilentlyContinue
+```
+
+If that prints `gemini-2.5-flash`, the startup log will correctly show
+`model=gemini-2.5-flash model_source=process`. Clear or change that variable in
+the same window before starting the API; `.env` cannot override it by design.
+
+Use the application's `.env` loader instead of Uvicorn's `--env-file` option.
+`--env-file` injects every value before `database.py` imports—including the
+Compose-only PostgreSQL hostname `db`—and it also overrides process variables.
+The application loader runs after the database defaults are selected and never
+overrides an intentional process value. The Compose URL guard still falls back
+to SQLite if `--env-file .env` is used accidentally.
+
+`uvicorn --reload` does not watch `.env` by default. Include it in the reloader
+so changing the model restarts the process instead of keeping the old cached
+service:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --reload-include .env
+```
 
 Automated tests inject a fake provider and never require a real key or make
 provider calls. To exercise the real provider, set both variables locally and
 send a Bearer token from `/auth/login`.
+
+### Browser UI
+
+The same FastAPI process serves a self-contained browser client at `/`:
+
+- `static/index.html` — the single-page layout for authentication and chat.
+- `static/styles.css` — the responsive visual system.
+- `static/app.js` — session handling, API calls, and chat behavior.
+
+The client uses the existing contracts without changing them: registration posts
+JSON to `/auth/register`, login posts `application/x-www-form-urlencoded`
+`username`/`password` fields to `/auth/login`, and chat posts `{"prompt": "..."}`
+to `/ai/ask`. The returned JWT is stored in `sessionStorage` for the current tab
+and attached automatically as `Authorization: Bearer <token>`. Passwords, tokens,
+prompts, and answers are never written to the console or server logs.
+
+Start the API with the command in [Running the API locally](#running-the-api-locally),
+then open <http://127.0.0.1:8000/>. Create an account in the UI, sign in, and ask
+the assistant a question. `/docs` and `/openapi.json` continue to work.
 
 ### Validation rules
 
@@ -605,6 +655,7 @@ taskflow-api/
 |-- security.py                 # JWT and password hashing utilities
 |-- rate_limit.py               # Per-IP login rate limiting
 |-- observability.py            # Request IDs, safe logging, and redaction
+|-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
 |-- alembic/versions/           # Baseline, soft-delete, and comments revisions
 |-- scripts/smoke_test.py       # Live production smoke test
@@ -618,7 +669,8 @@ taskflow-api/
 |-- test_security.py            # JWT/password utility tests
 |-- test_observability.py       # Request logging, IDs, and safe error tests
 |-- test_openapi.py             # OpenAPI validity and schema-sync tests
-|-- test_packaging.py           # Dockerfile runtime-module completeness test
+|-- test_packaging.py           # Dockerfile runtime-module and static-UI checks
+|-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
 |-- requirements-dev.txt        # Runtime plus test dependencies
@@ -662,7 +714,7 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 374 tests. Each test creates a fresh SQLite file
+The suite currently contains 404 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -710,16 +762,21 @@ generic `500` responses, and the absence of leaked internals.
 ## Running the API locally
 
 ```powershell
-$env:TASKFLOW_JWT_SECRET = "replace-with-a-local-development-secret"
-.\.venv\Scripts\Activate.ps1
-uvicorn main:app --reload
+Set-Location "C:\Users\2026\Documents\Classroom\GitHub\learning-lab\taskflow-api"
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --reload-include .env
 ```
+
+The application reads `taskflow-api/.env` at startup, so do not pass
+`--env-file .env`. A Compose-style `DATABASE_URL` ending in `@db:5432` is ignored
+on the Windows host and the API falls back to `taskflow.db`; inside Docker
+Compose the same hostname is used normally. Process environment values still
+take precedence over `.env`.
 
 The signing key has no fallback, so login fails with `500` if
 `TASKFLOW_JWT_SECRET` is unset. On startup, missing tables are created in the
-configured database (`taskflow.db` by default). Then open
-<http://127.0.0.1:8000/docs>, or use the complete PowerShell examples above with
-<http://127.0.0.1:8000>.
+selected database (`taskflow.db` by default). Then open
+<http://127.0.0.1:8000/> to use the browser UI, <http://127.0.0.1:8000/docs> for
+the interactive API reference, or use the complete PowerShell examples above.
 
 ## Production deployment on Render
 

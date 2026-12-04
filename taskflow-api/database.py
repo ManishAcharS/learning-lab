@@ -3,6 +3,7 @@
 import os
 from collections.abc import Generator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
@@ -11,6 +12,57 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 PROJECT_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = PROJECT_DIR / "taskflow.db"
 DEFAULT_DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+
+# Docker Compose names its PostgreSQL service ``db``. That hostname only
+# resolves inside the Compose network, so a Windows/local process must not use
+# it even if ``--env-file .env`` injected the Compose URL before this module ran.
+COMPOSE_DATABASE_HOST = "db"
+RUNTIME_ENV_VAR = "TASKFLOW_RUNTIME"
+CONTAINER_RUNTIME_VALUES = frozenset({"docker", "compose", "container"})
+
+
+def running_in_container() -> bool:
+    """Return True when Compose, Docker, or Kubernetes markers are present."""
+    runtime = os.getenv(RUNTIME_ENV_VAR, "").strip().lower()
+    if runtime in CONTAINER_RUNTIME_VALUES:
+        return True
+    if os.getenv("KUBERNETES_SERVICE_HOST"):
+        return True
+    return Path("/.dockerenv").exists()
+
+
+def database_hostname(database_url: str) -> str | None:
+    """Return the URL hostname without exposing credentials or the full URL."""
+    try:
+        return urlsplit(database_url).hostname
+    except ValueError:
+        return None
+
+
+def is_compose_service_url(database_url: str) -> bool:
+    """Whether the URL points at the Compose-only PostgreSQL service host."""
+    hostname = database_hostname(database_url)
+    return hostname is not None and hostname.lower() == COMPOSE_DATABASE_HOST
+
+
+def resolve_database_url(
+    configured_url: str | None,
+    *,
+    in_container: bool,
+) -> tuple[str, str]:
+    """Select the database URL and a safe source label.
+
+    ``DATABASE_URL`` wins when it is a real local or deployment URL. A Compose
+    URL containing the service hostname ``db`` is ignored outside a container,
+    so Windows development falls back to SQLite instead of trying to resolve
+    ``db``. Inside Compose the same URL is used unchanged.
+    """
+    configured = (configured_url or "").strip()
+    if not configured:
+        return DEFAULT_DATABASE_URL, "local-default"
+    if is_compose_service_url(configured) and not in_container:
+        return DEFAULT_DATABASE_URL, "local-default-compose-host"
+    return normalize_database_url(configured), "environment"
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -30,10 +82,12 @@ def normalize_database_url(database_url: str) -> str:
 
 # ``DATABASE_URL`` lets containers and other deployments point the application
 # at PostgreSQL. Local development keeps using the existing SQLite file when
-# the variable is unset, so no extra setup is required.
-DATABASE_URL = normalize_database_url(
-    os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+# the variable is unset or still contains the Compose-only ``db`` host.
+DATABASE_URL, DATABASE_SOURCE = resolve_database_url(
+    os.getenv("DATABASE_URL"),
+    in_container=running_in_container(),
 )
+DATABASE_BACKEND = urlsplit(DATABASE_URL).scheme.split("+", 1)[0]
 
 
 class Base(DeclarativeBase):

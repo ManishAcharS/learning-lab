@@ -74,6 +74,82 @@ def test_normalize_database_url_leaves_explicit_and_sqlite_urls_unchanged():
     assert database.normalize_database_url(sqlite) == sqlite
 
 
+def test_resolve_database_url_defaults_to_local_sqlite():
+    """An unset DATABASE_URL keeps the existing local SQLite file."""
+    url, source = database.resolve_database_url(None, in_container=False)
+
+    assert url == database.DEFAULT_DATABASE_URL
+    assert source == "local-default"
+
+
+def test_resolve_database_url_ignores_compose_host_outside_container():
+    """A Windows/local process must not try to resolve the Compose ``db`` host."""
+    url, source = database.resolve_database_url(
+        "postgresql+psycopg://taskflow:test-only@db:5432/taskflow",
+        in_container=False,
+    )
+
+    assert url == database.DEFAULT_DATABASE_URL
+    assert source == "local-default-compose-host"
+
+
+def test_resolve_database_url_uses_compose_host_inside_container():
+    """Inside Compose the service hostname is resolvable and must be used."""
+    configured = "postgresql+psycopg://taskflow:test-only@db:5432/taskflow"
+
+    url, source = database.resolve_database_url(configured, in_container=True)
+
+    assert url == configured
+    assert source == "environment"
+
+
+def test_resolve_database_url_preserves_deployment_postgres():
+    """Render and other deployments keep their real PostgreSQL URL."""
+    configured = "postgresql://user:test-only@dpg-example.oregon-postgres.render.com/taskflow"
+
+    url, source = database.resolve_database_url(configured, in_container=False)
+
+    assert url == "postgresql+psycopg://user:test-only@dpg-example.oregon-postgres.render.com/taskflow"
+    assert source == "environment"
+
+
+def test_resolve_database_url_preserves_explicit_local_sqlite():
+    """A user-selected local SQLite path is never replaced."""
+    configured = "sqlite:///./custom-local.db"
+
+    url, source = database.resolve_database_url(configured, in_container=False)
+
+    assert url == configured
+    assert source == "environment"
+
+
+def test_running_in_container_honors_runtime_marker(monkeypatch):
+    """Compose can pin container mode explicitly instead of relying on files."""
+    monkeypatch.setenv(database.RUNTIME_ENV_VAR, "docker")
+
+    assert database.running_in_container() is True
+
+
+def test_running_in_container_honors_kubernetes_marker(monkeypatch):
+    """Kubernetes deployments are containers even without Docker files."""
+    monkeypatch.delenv(database.RUNTIME_ENV_VAR, raising=False)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+
+    assert database.running_in_container() is True
+
+
+def test_database_hostname_returns_none_for_malformed_url():
+    """A malformed URL cannot accidentally match the Compose hostname."""
+    assert database.database_hostname("postgresql://[") is None
+    assert database.is_compose_service_url("postgresql://[") is False
+
+
+def test_database_backend_label_has_no_credentials():
+    """The startup diagnostic exposes only the dialect name."""
+    assert database.DATABASE_BACKEND in {"sqlite", "postgresql"}
+    assert "@" not in database.DATABASE_BACKEND
+
+
 def test_sqlite_listener_enables_foreign_keys(monkeypatch):
     """The connect listener must execute the SQLite foreign-key pragma."""
     executed = []

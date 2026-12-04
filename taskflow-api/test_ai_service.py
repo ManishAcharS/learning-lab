@@ -169,6 +169,11 @@ def test_get_ai_service_uses_the_default_model(monkeypatch):
     assert get_ai_service().model == DEFAULT_GEMINI_MODEL
 
 
+def test_default_model_is_not_the_retired_gemini_2_5_flash():
+    """The retired model must never be the implicit local default."""
+    assert DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
+
+
 def test_missing_key_does_not_construct_a_client_or_call_provider():
     class ExplodingClient:
         @property

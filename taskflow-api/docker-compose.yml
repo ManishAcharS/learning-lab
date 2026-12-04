@@ -24,9 +24,11 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
-      # The hostname ``db`` is the Compose service name. Username, password,
-      # and database name must match the PostgreSQL service settings above.
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
+      # Build the container URL from the Compose service name instead of
+      # reusing the local DATABASE_URL, which points at SQLite on a host.
+      # Percent-encode special characters if POSTGRES_PASSWORD needs them.
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-taskflow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@db:5432/${POSTGRES_DB:-taskflow}"
+      TASKFLOW_RUNTIME: docker
       TASKFLOW_JWT_SECRET: ${TASKFLOW_JWT_SECRET:?TASKFLOW_JWT_SECRET must be set in .env}
       TASKFLOW_LOG_LEVEL: ${TASKFLOW_LOG_LEVEL:-INFO}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

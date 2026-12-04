@@ -46,6 +46,7 @@ COPY --from=builder /opt/venv /opt/venv
 COPY --chown=taskflow:taskflow \
     main.py database.py deps.py models.py security.py rate_limit.py \
     observability.py ai_service.py ./
+COPY --chown=taskflow:taskflow static ./static
 COPY --chown=taskflow:taskflow alembic ./alembic
 COPY --chown=taskflow:taskflow alembic.ini ./
 

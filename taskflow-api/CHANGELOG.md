@@ -39,6 +39,14 @@ which contained unauthenticated task CRUD backed by SQLite.
   credentials, invalid input, timeout, rate-limit, authentication, connection,
   provider, and malformed-response failures, plus instruction/input separation
   and log-redaction checks. No test requires a real key or makes a paid call.
+- **Browser UI served by FastAPI** at `/`: a responsive sign-in/registration
+  screen and a polished chat workspace for `/ai/ask`. It uses only HTML, CSS,
+  and vanilla JavaScript, keeps the JWT in `sessionStorage`, attaches the Bearer
+  header automatically, renders messages with `textContent`, and handles 401,
+  422, 429, 502, 503, 504, and network failures without exposing secrets.
+- **UI regression tests** for the `/` route, CSS/JS serving, OpenAPI and docs
+  compatibility, the full registration → form login → `/auth/me` → `/ai/ask`
+  flow, duplicate registration, invalid/expired tokens, and validation errors.
 
 ### Changed
 
@@ -75,6 +83,26 @@ which contained unauthenticated task CRUD backed by SQLite.
   workflow no longer depends on variables being exported into the shell. A
   provider `400` caused by an invalid API key still maps to the safe `502`
   response and its provider message is never logged.
+- Startup now initializes the cached AI service after `.env` loading and logs
+  only whether a key exists plus the selected model. `uvicorn --reload` does not
+  watch `.env` by default; use `--reload-include .env` locally to avoid keeping a
+  stale model after editing the file.
+- The AI startup diagnostic now includes `model_source=process|dotenv|default`.
+  A shell-exported `GEMINI_MODEL` intentionally wins over `.env`, and the source
+  label makes that override visible instead of looking like a stale file value.
+- A fresh-interpreter regression test reproduces a process-level
+  `GEMINI_MODEL=gemini-2.5-flash` override against a `.env` containing
+  `gemini-3.5-flash-lite` and verifies both the service and diagnostic use the
+  process value for the same cached dependency `/ai/ask` receives.
+- Local Windows startup no longer tries to resolve the Docker Compose `db`
+  hostname. A Compose-style `DATABASE_URL` is ignored outside a container and
+  the existing SQLite file is used; inside Compose the same URL is honored.
+- Docker Compose now builds the API's PostgreSQL URL from `POSTGRES_*` and the
+  `db` service name, so a local SQLite `DATABASE_URL` cannot break the container.
+- `.env.example` now defaults local development to SQLite instead of a
+  Compose-only `db` URL.
+- Startup logs `database.configuration backend=... source=...` without a URL,
+  username, password, or database name.
 
 ### Security
 

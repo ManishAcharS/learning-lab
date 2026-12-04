@@ -1,6 +1,10 @@
 """Tests for the TaskFlow FastAPI application."""
 
+import json
+import logging
 import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,9 +16,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 import main
+from ai_service import get_ai_service
 from database import DATABASE_PATH, Base, get_db
 from deps import JWT_SECRET_ENV_VAR
 from models import Task, User
+from observability import APP_LOGGER_NAME
 from security import create_access_token, hash_password
 
 # Test-only signing key. Production code reads TASKFLOW_JWT_SECRET.
@@ -52,6 +58,14 @@ def configure_jwt_secret(monkeypatch):
     monkeypatch.setenv(JWT_SECRET_ENV_VAR, TEST_SECRET)
 
 
+@pytest.fixture(autouse=True)
+def reset_ai_service_cache():
+    """Keep the process-wide AI configuration isolated between tests."""
+    get_ai_service.cache_clear()
+    yield
+    get_ai_service.cache_clear()
+
+
 def test_load_local_environment_uses_project_dotenv(monkeypatch):
     """A bare uvicorn start should read the project .env without overriding env."""
     calls = []
@@ -86,8 +100,23 @@ def test_load_local_environment_reads_file_without_overriding(
     assert os.environ[variable] == "from-process"
 
 
+def test_load_local_environment_handles_unreadable_dotenv(monkeypatch):
+    """A process model remains the source when .env cannot be inspected."""
+    monkeypatch.setenv("GEMINI_MODEL", "process-model")
+    monkeypatch.setattr(
+        main,
+        "dotenv_values",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("unreadable")),
+    )
+    monkeypatch.setattr(main, "load_dotenv", lambda *args, **kwargs: None)
+
+    main.load_local_environment()
+
+    assert main.AI_MODEL_SOURCE == "process"
+
+
 def test_lifespan_loads_environment_before_startup(monkeypatch):
-    """The startup hook must load .env before logging and database setup."""
+    """The startup hook must load .env before logging, AI, and database setup."""
     calls = []
     monkeypatch.setattr(
         main,
@@ -99,12 +128,183 @@ def test_lifespan_loads_environment_before_startup(monkeypatch):
         "configure_logging",
         lambda: calls.append("logging"),
     )
+    monkeypatch.setattr(
+        main,
+        "log_ai_configuration",
+        lambda: calls.append("ai"),
+    )
+    monkeypatch.setattr(
+        main,
+        "log_database_configuration",
+        lambda: calls.append("database-config"),
+    )
     monkeypatch.setattr(main, "init_db", lambda: calls.append("database"))
 
     with TestClient(main.app):
         pass
 
-    assert calls == ["environment", "logging", "database"]
+    assert calls == [
+        "environment",
+        "logging",
+        "ai",
+        "database-config",
+        "database",
+    ]
+
+
+def test_uvicorn_startup_initializes_ai_from_dotenv(
+    monkeypatch,
+    tmp_path,
+    caplog,
+):
+    """Simulate Uvicorn startup and confirm .env configures the cached service."""
+    caplog.set_level(logging.INFO, logger=APP_LOGGER_NAME)
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "GEMINI_API_KEY=startup-test-key\n"
+        "GEMINI_MODEL=startup-test-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main, "DOTENV_PATH", dotenv_file)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(main, "configure_logging", lambda: None)
+    monkeypatch.setattr(main, "init_db", lambda: None)
+
+    with TestClient(main.app):
+        service = get_ai_service()
+        assert service.is_configured is True
+        assert service.model == "startup-test-model"
+
+    assert main.AI_MODEL_SOURCE == "dotenv"
+    assert (
+        "ai.configuration key_configured=True "
+        "model=startup-test-model model_source=dotenv"
+        in caplog.text
+    )
+    assert "startup-test-key" not in caplog.text
+
+
+def test_database_configuration_log_has_no_credentials(monkeypatch, caplog):
+    """The database diagnostic logs only a backend and safe source label."""
+    caplog.set_level(logging.INFO, logger=APP_LOGGER_NAME)
+    monkeypatch.setattr(main, "DATABASE_BACKEND", "postgresql")
+    monkeypatch.setattr(main, "DATABASE_SOURCE", "environment")
+
+    main.log_database_configuration()
+
+    assert (
+        "database.configuration backend=postgresql source=environment"
+        in caplog.text
+    )
+    assert "postgresql+psycopg://" not in caplog.text
+
+
+def test_uvicorn_startup_prefers_process_environment(
+    monkeypatch,
+    tmp_path,
+):
+    """Process environment values must win over the local .env file."""
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "GEMINI_API_KEY=file-key\n"
+        "GEMINI_MODEL=file-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(main, "DOTENV_PATH", dotenv_file)
+    monkeypatch.setenv("GEMINI_API_KEY", "process-key")
+    monkeypatch.setenv("GEMINI_MODEL", "process-model")
+    monkeypatch.setattr(main, "configure_logging", lambda: None)
+    monkeypatch.setattr(main, "init_db", lambda: None)
+
+    with TestClient(main.app):
+        service = get_ai_service()
+        assert service.is_configured is True
+        assert service.model == "process-model"
+
+    assert main.AI_MODEL_SOURCE == "process"
+
+
+def test_fresh_process_startup_reports_process_model_override(tmp_path):
+    """A real import/startup must explain a process GEMINI_MODEL override.
+
+    This reproduces the live failure in a fresh interpreter: the shell exports
+    the retired ``gemini-2.5-flash``, while ``.env`` contains the newer model.
+    Process environment precedence is intentional, so the startup diagnostic
+    must name the value actually used by the service and its ``process`` source.
+    """
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "GEMINI_API_KEY=test-only-key\n"
+        "GEMINI_MODEL=gemini-3.5-flash-lite\n",
+        encoding="utf-8",
+    )
+    database_file = tmp_path / "startup.db"
+    script = """
+import io
+import json
+import logging
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+import main
+from ai_service import get_ai_service
+from observability import APP_LOGGER_NAME
+
+main.DOTENV_PATH = Path(os.environ["TASKFLOW_TEST_DOTENV"])
+stream = io.StringIO()
+handler = logging.StreamHandler(stream)
+handler.setLevel(logging.INFO)
+logging.getLogger(APP_LOGGER_NAME).addHandler(handler)
+
+with TestClient(main.app):
+    service = get_ai_service()
+    print(json.dumps({
+        "model": service.model,
+        "source": main.AI_MODEL_SOURCE,
+        "same_dependency": service is get_ai_service(),
+    }))
+
+print(stream.getvalue())
+"""
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "GEMINI_API_KEY": "test-only-key",
+            "GEMINI_MODEL": "gemini-2.5-flash",
+            "TASKFLOW_JWT_SECRET": TEST_SECRET,
+            "TASKFLOW_TEST_DOTENV": str(dotenv_file),
+            "DATABASE_URL": f"sqlite:///{database_file.as_posix()}",
+        }
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    result_line = next(
+        line for line in completed.stdout.splitlines() if line.startswith("{")
+    )
+    result = json.loads(result_line)
+    assert result == {
+        "model": "gemini-2.5-flash",
+        "source": "process",
+        "same_dependency": True,
+    }
+    assert (
+        "ai.configuration key_configured=True "
+        "model=gemini-2.5-flash model_source=process"
+        in completed.stdout
+    )
+    assert "test-only-key" not in completed.stdout
 
 
 @pytest.fixture
