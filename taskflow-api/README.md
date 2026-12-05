@@ -322,16 +322,23 @@ send a Bearer token from `/auth/login`.
 
 The same FastAPI process serves a self-contained browser client at `/`:
 
-- `static/index.html` — the single-page layout for authentication and chat.
+- `static/index.html` — the single-page layout for authentication, tasks, and chat.
 - `static/styles.css` — the responsive visual system.
-- `static/app.js` — session handling, API calls, and chat behavior.
+- `static/app.js` — session handling, task CRUD, API calls, and chat behavior.
 
 The client uses the existing contracts without changing them: registration posts
 JSON to `/auth/register`, login posts `application/x-www-form-urlencoded`
-`username`/`password` fields to `/auth/login`, and chat posts `{"prompt": "..."}`
-to `/ai/ask`. The returned JWT is stored in `sessionStorage` for the current tab
-and attached automatically as `Authorization: Bearer <token>`. Passwords, tokens,
-prompts, and answers are never written to the console or server logs.
+`username`/`password` fields to `/auth/login`, tasks use the existing `/tasks`
+CRUD routes, and chat posts `{"prompt": "..."}` to `/ai/ask`. The returned JWT is
+stored in `sessionStorage` for the current tab and attached automatically as
+`Authorization: Bearer <token>`. Passwords, tokens, prompts, and answers are never
+written to the console or server logs.
+
+After sign-in, the **Tasks** dashboard is the default screen. It loads only the
+authenticated user's tasks, supports creating a task with a title and optional
+description, editing it, marking it complete or incomplete, and deleting it after
+confirmation. Loading, empty, and error states are included. The assistant is a
+separate sidebar section and keeps the existing chat behavior and local history.
 
 Assistant answers are rendered as a document from a deliberately small Markdown
 subset (headings, paragraphs, emphasis, lists, task items, quotes, rules, inline
@@ -730,6 +737,20 @@ or newer; the Docker image uses Python 3.12.
 On macOS or Linux, activate the environment with
 `source .venv/bin/activate` instead.
 
+### Offline AI tests
+
+The AI service tests use an injected fake provider. They make no Gemini request
+and do not require `GEMINI_API_KEY`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_ai_service.py test_ai_structured_output.py test_ai_endpoints.py
+```
+
+These tests cover a normal structured response, malformed JSON, an empty
+provider response, provider HTTP 429 and 500 errors, and provider timeouts. All
+failures become the documented safe HTTP response, never an unhandled 500 or raw
+provider text.
+
 ### Coverage
 
 The coverage command measures the running API modules and excludes standalone
@@ -742,7 +763,7 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 404 tests. Each test creates a fresh SQLite file
+The suite currently contains 430 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The

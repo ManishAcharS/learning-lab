@@ -41,12 +41,35 @@
         sidebar: $("sidebar"),
         sidebarBackdrop: $("sidebar-backdrop"),
         menuButton: $("menu-button"),
+        navTasks: $("nav-tasks"),
+        navAssistant: $("nav-assistant"),
+        sidebarTaskInfo: $("sidebar-task-info"),
+        sidebarAssistantTools: $("sidebar-assistant-tools"),
+        sidebarTaskCount: $("sidebar-task-count"),
+        workspaceHeading: $("workspace-heading"),
+        workspaceSubtitle: $("workspace-subtitle"),
         newChat: $("new-chat"),
         conversationList: $("conversation-list"),
         logoutButton: $("logout-button"),
         userEmail: $("user-email"),
         userAvatar: $("user-avatar"),
         clearChat: $("clear-chat"),
+        tasksView: $("tasks-view"),
+        assistantView: $("assistant-view"),
+        taskForm: $("task-form"),
+        taskFormTitle: $("task-form-title"),
+        taskTitle: $("task-title"),
+        taskDescription: $("task-description"),
+        taskSubmit: $("task-submit"),
+        taskCancel: $("task-cancel"),
+        taskModeBadge: $("task-mode-badge"),
+        taskAlert: $("task-alert"),
+        tasksAlert: $("tasks-alert"),
+        tasksLoading: $("tasks-loading"),
+        tasksEmpty: $("tasks-empty"),
+        taskList: $("task-list"),
+        taskCount: $("task-count"),
+        tasksRefresh: $("tasks-refresh"),
         chatScroll: $("chat-scroll"),
         emptyState: $("empty-state"),
         messages: $("messages"),
@@ -63,6 +86,12 @@
     let userEmail = readStorage(EMAIL_KEY) || "";
     let conversations = [];
     let activeConversationId = null;
+    let tasks = [];
+    let tasksLoaded = false;
+    let tasksLoading = false;
+    let taskBusy = false;
+    let taskActionIds = new Set();
+    let editingTaskId = null;
     let isSending = false;
     let authBusy = false;
     let activeAuthMode = "login";
@@ -936,8 +965,11 @@
     /* ---------------------------------------------------------------- */
 
     function showAlert(element, message, tone = "error") {
+        const variant = ["alert--chat", "alert--auth", "alert--tasks"].find(
+            (className) => element.classList.contains(className)
+        );
         element.textContent = message;
-        element.className = `alert ${element.classList.contains("alert--chat") ? "alert--chat" : "alert--auth"} is-${tone}`;
+        element.className = `alert ${variant || "alert--auth"} is-${tone}`;
         element.hidden = false;
     }
 
@@ -963,6 +995,495 @@
         toastTimer = window.setTimeout(() => {
             elements.toast.hidden = true;
         }, 2400);
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Tasks                                                             */
+    /* ---------------------------------------------------------------- */
+
+    function showTaskAlert(message, tone = "error") {
+        showAlert(elements.taskAlert, message, tone);
+    }
+
+    function showTasksAlert(message, tone = "error") {
+        showAlert(elements.tasksAlert, message, tone);
+    }
+
+    function formatTaskDate(value) {
+        if (!value) {
+            return "";
+        }
+        try {
+            return new Intl.DateTimeFormat(undefined, {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+            }).format(new Date(value));
+        } catch {
+            return "";
+        }
+    }
+
+    function updateTaskCounts() {
+        const total = tasks.length;
+        const completed = tasks.filter((task) => task.completed).length;
+        elements.taskCount.textContent = String(total);
+        elements.sidebarTaskCount.textContent = total
+            ? `${total - completed} open · ${completed} done`
+            : "No tasks yet";
+    }
+
+    function setTaskBusy(busy) {
+        taskBusy = busy;
+        elements.taskSubmit.disabled = busy;
+        elements.taskSubmit.classList.toggle("is-busy", busy);
+        elements.taskTitle.disabled = busy;
+        elements.taskDescription.disabled = busy;
+        elements.taskCancel.disabled = busy;
+    }
+
+    function setTasksLoading(loading) {
+        elements.tasksLoading.hidden = !loading;
+        elements.tasksRefresh.disabled = loading;
+        if (loading) {
+            elements.tasksEmpty.hidden = true;
+            elements.taskList.hidden = true;
+        } else {
+            elements.taskList.hidden = tasks.length === 0;
+        }
+    }
+
+    function taskErrorMessage(error, action) {
+        if (error.status === 0) {
+            return error.message;
+        }
+        if (error.status === 403) {
+            return "You can only change tasks owned by your account.";
+        }
+        if (error.status === 404) {
+            return "That task no longer exists. Refresh the list and try again.";
+        }
+        if (error.status === 429) {
+            return "Too many requests. Wait a moment and try again.";
+        }
+        if (error.status === 422) {
+            const labels = {
+                load: "load your tasks",
+                save: "save the task",
+                update: "update the task",
+                delete: "delete the task",
+            };
+            return `Could not ${labels[action] || "complete the request"}. ${error.message}`;
+        }
+        return error.message || defaultStatusMessage(error.status);
+    }
+
+    function buildTaskCard(task) {
+        const busy = taskActionIds.has(task.id);
+        const article = document.createElement("article");
+        article.className = "task-card";
+        if (task.completed) {
+            article.classList.add("is-completed");
+        }
+        if (editingTaskId === task.id) {
+            article.classList.add("is-editing");
+        }
+        if (busy) {
+            article.classList.add("is-busy");
+        }
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "task-checkbox";
+        checkbox.checked = Boolean(task.completed);
+        checkbox.disabled = busy;
+        checkbox.setAttribute(
+            "aria-label",
+            `${task.completed ? "Mark incomplete" : "Mark complete"}: ${task.title}`
+        );
+        checkbox.addEventListener("change", () => {
+            toggleTask(task, checkbox.checked);
+        });
+
+        const content = document.createElement("div");
+        content.className = "task-content";
+
+        const title = document.createElement("h3");
+        title.className = "task-title";
+        title.textContent = task.title;
+        content.append(title);
+
+        if (task.description) {
+            const description = document.createElement("p");
+            description.className = "task-description";
+            description.textContent = task.description;
+            content.append(description);
+        }
+
+        const metaParts = [];
+        const created = formatTaskDate(task.created_at);
+        if (created) {
+            metaParts.push(`Created ${created}`);
+        }
+        if (task.due_date) {
+            metaParts.push(`Due ${task.due_date}`);
+        }
+        if (task.completed) {
+            metaParts.push("Completed");
+        }
+        if (metaParts.length) {
+            const meta = document.createElement("p");
+            meta.className = "task-meta";
+            meta.textContent = metaParts.join(" · ");
+            content.append(meta);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "task-actions";
+
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "task-action";
+        edit.textContent = "Edit";
+        edit.disabled = busy;
+        edit.addEventListener("click", () => startEditTask(task));
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "task-action task-action--danger";
+        remove.textContent = "Delete";
+        remove.disabled = busy;
+        remove.addEventListener("click", () => deleteTask(task));
+
+        actions.append(edit, remove);
+        article.append(checkbox, content, actions);
+        return article;
+    }
+
+    function renderTasks() {
+        elements.taskList.replaceChildren();
+        updateTaskCounts();
+        const hasTasks = tasks.length > 0;
+        elements.tasksEmpty.hidden = hasTasks;
+        elements.taskList.hidden = !hasTasks;
+        if (!hasTasks) {
+            return;
+        }
+        const fragment = document.createDocumentFragment();
+        for (const task of tasks) {
+            fragment.append(buildTaskCard(task));
+        }
+        elements.taskList.append(fragment);
+    }
+
+    async function loadTasks({ announce = false } = {}) {
+        if (!token || tasksLoading) {
+            return;
+        }
+        tasksLoading = true;
+        const version = sessionVersion;
+        hideAlert(elements.tasksAlert);
+        setTasksLoading(true);
+
+        try {
+            const pageSize = 100;
+            const loaded = [];
+            let offset = 0;
+            while (true) {
+                const page = await api(
+                    `/tasks?limit=${pageSize}&sort_by=id&sort_order=desc` +
+                        (offset ? `&offset=${offset}` : "")
+                );
+                if (version !== sessionVersion) {
+                    return;
+                }
+                if (!Array.isArray(page)) {
+                    throw new ApiError(
+                        502,
+                        "The task list response was invalid. Please try again."
+                    );
+                }
+                loaded.push(...page);
+                if (page.length < pageSize) {
+                    break;
+                }
+                offset += pageSize;
+            }
+            tasks = loaded.filter(
+                (task) => task && typeof task.id === "number"
+            );
+            tasksLoaded = true;
+            renderTasks();
+            if (announce) {
+                toast("Tasks refreshed");
+            }
+        } catch (error) {
+            if (version !== sessionVersion) {
+                return;
+            }
+            if (error.status === 401) {
+                expireSession();
+                return;
+            }
+            tasksLoaded = false;
+            showTasksAlert(taskErrorMessage(error, "load"));
+        } finally {
+            if (version === sessionVersion) {
+                tasksLoading = false;
+                setTasksLoading(false);
+            }
+        }
+    }
+
+    function resetTaskForm({ focus = false } = {}) {
+        editingTaskId = null;
+        elements.taskForm.reset();
+        elements.taskFormTitle.textContent = "Add a task";
+        elements.taskSubmit.querySelector(".button-label").textContent =
+            "Add task";
+        elements.taskCancel.hidden = true;
+        elements.taskModeBadge.hidden = true;
+        elements.taskTitle.removeAttribute("aria-invalid");
+        hideAlert(elements.taskAlert);
+        if (focus) {
+            elements.taskTitle.focus();
+        }
+    }
+
+    function startEditTask(task) {
+        if (taskBusy) {
+            return;
+        }
+        editingTaskId = task.id;
+        hideAlert(elements.tasksAlert);
+        hideAlert(elements.taskAlert);
+        elements.taskTitle.value = task.title;
+        elements.taskDescription.value = task.description || "";
+        elements.taskTitle.removeAttribute("aria-invalid");
+        elements.taskFormTitle.textContent = "Edit task";
+        elements.taskSubmit.querySelector(".button-label").textContent =
+            "Save changes";
+        elements.taskCancel.hidden = false;
+        elements.taskModeBadge.hidden = false;
+        renderTasks();
+        elements.taskForm.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+        });
+        elements.taskTitle.focus();
+    }
+
+    function cancelTaskEdit() {
+        resetTaskForm({ focus: true });
+        renderTasks();
+    }
+
+    async function handleTaskSubmit(event) {
+        event.preventDefault();
+        if (taskBusy) {
+            return;
+        }
+
+        const title = elements.taskTitle.value.trim();
+        const description = elements.taskDescription.value.trim();
+        elements.taskTitle.removeAttribute("aria-invalid");
+        hideAlert(elements.taskAlert);
+
+        if (!title) {
+            elements.taskTitle.setAttribute("aria-invalid", "true");
+            showTaskAlert("Enter a task title.");
+            elements.taskTitle.focus();
+            return;
+        }
+        if (title.length > 120) {
+            elements.taskTitle.setAttribute("aria-invalid", "true");
+            showTaskAlert("Keep the title to 120 characters or fewer.");
+            elements.taskTitle.focus();
+            return;
+        }
+        if (description.length > 2000) {
+            showTaskAlert(
+                "Keep the description to 2,000 characters or fewer."
+            );
+            elements.taskDescription.focus();
+            return;
+        }
+
+        const editingId = editingTaskId;
+        setTaskBusy(true);
+        try {
+            const saved = editingId
+                ? await api(`/tasks/${editingId}`, {
+                      method: "PATCH",
+                      body: { title, description: description || null },
+                  })
+                : await api("/tasks", {
+                      method: "POST",
+                      body: { title, description: description || null },
+                  });
+
+            if (!saved || typeof saved.id !== "number") {
+                throw new ApiError(
+                    502,
+                    "The task response was invalid. Please try again."
+                );
+            }
+
+            const index = tasks.findIndex(
+                (task) => task.id === saved.id
+            );
+            if (index === -1) {
+                tasks.unshift(saved);
+            } else {
+                tasks[index] = saved;
+            }
+            tasksLoaded = true;
+            resetTaskForm();
+            renderTasks();
+            toast(editingId ? "Task updated" : "Task added");
+        } catch (error) {
+            if (error.status === 401) {
+                expireSession();
+                return;
+            }
+            showTaskAlert(
+                taskErrorMessage(error, editingId ? "update" : "save")
+            );
+        } finally {
+            setTaskBusy(false);
+        }
+    }
+
+    async function toggleTask(task, completed) {
+        if (taskActionIds.has(task.id)) {
+            return;
+        }
+        taskActionIds.add(task.id);
+        hideAlert(elements.tasksAlert);
+        renderTasks();
+
+        try {
+            const saved = await api(`/tasks/${task.id}`, {
+                method: "PATCH",
+                body: { completed },
+            });
+            if (!saved || typeof saved.id !== "number") {
+                throw new ApiError(
+                    502,
+                    "The task response was invalid. Please try again."
+                );
+            }
+            const index = tasks.findIndex(
+                (candidate) => candidate.id === saved.id
+            );
+            if (index !== -1) {
+                tasks[index] = saved;
+            }
+            toast(completed ? "Task completed" : "Task reopened");
+        } catch (error) {
+            if (error.status === 401) {
+                expireSession();
+                return;
+            }
+            showTasksAlert(taskErrorMessage(error, "update"));
+        } finally {
+            taskActionIds.delete(task.id);
+            renderTasks();
+        }
+    }
+
+    async function deleteTask(task) {
+        if (taskActionIds.has(task.id)) {
+            return;
+        }
+        if (
+            !window.confirm(
+                `Delete "${task.title}"? This removes it from your task list.`
+            )
+        ) {
+            return;
+        }
+
+        taskActionIds.add(task.id);
+        hideAlert(elements.tasksAlert);
+        renderTasks();
+
+        try {
+            await api(`/tasks/${task.id}`, { method: "DELETE" });
+            tasks = tasks.filter((candidate) => candidate.id !== task.id);
+            if (editingTaskId === task.id) {
+                resetTaskForm();
+            }
+            toast("Task deleted");
+        } catch (error) {
+            if (error.status === 401) {
+                expireSession();
+                return;
+            }
+            showTasksAlert(taskErrorMessage(error, "delete"));
+        } finally {
+            taskActionIds.delete(task.id);
+            renderTasks();
+        }
+    }
+
+    function resetTaskState() {
+        tasks = [];
+        tasksLoaded = false;
+        tasksLoading = false;
+        taskBusy = false;
+        taskActionIds = new Set();
+        resetTaskForm();
+        setTaskBusy(false);
+        hideAlert(elements.taskAlert);
+        hideAlert(elements.tasksAlert);
+        elements.tasksLoading.hidden = true;
+        elements.tasksEmpty.hidden = true;
+        elements.taskList.replaceChildren();
+        elements.taskList.hidden = true;
+        updateTaskCounts();
+    }
+
+    function setView(view, { focus = false } = {}) {
+        const isTasks = view !== "assistant";
+        elements.tasksView.hidden = !isTasks;
+        elements.assistantView.hidden = isTasks;
+        elements.clearChat.hidden = isTasks;
+        elements.sidebarTaskInfo.hidden = !isTasks;
+        elements.sidebarAssistantTools.hidden = isTasks;
+        elements.navTasks.classList.toggle("is-active", isTasks);
+        elements.navAssistant.classList.toggle("is-active", !isTasks);
+        if (isTasks) {
+            elements.navTasks.setAttribute("aria-current", "page");
+            elements.navAssistant.removeAttribute("aria-current");
+            elements.workspaceHeading.textContent = "Your tasks";
+            elements.workspaceSubtitle.textContent =
+                "Plan and track your work";
+        } else {
+            elements.navAssistant.setAttribute("aria-current", "page");
+            elements.navTasks.removeAttribute("aria-current");
+            elements.workspaceHeading.textContent = "Project assistant";
+            elements.workspaceSubtitle.textContent = "Ready to help";
+        }
+        closeSidebar();
+
+        if (isTasks) {
+            if (!tasksLoaded) {
+                loadTasks();
+            } else {
+                renderTasks();
+            }
+            if (focus) {
+                elements.taskTitle.focus();
+            }
+        } else {
+            renderMessages();
+            renderConversationList();
+            updateComposer();
+            if (focus) {
+                elements.prompt.focus();
+            }
+        }
     }
 
     /* ---------------------------------------------------------------- */
@@ -1035,6 +1556,7 @@
         renderMessages();
         renderConversationList();
         updateComposer();
+        setView("tasks");
     }
 
     function setAuthBusy(busy) {
@@ -1076,6 +1598,7 @@
         elements.registerConfirm.value = "";
         conversations = [];
         activeConversationId = null;
+        resetTaskState();
         loadHistoryForUser();
         showWorkspace();
         toast("Signed in");
@@ -1183,6 +1706,7 @@
         setSending(false);
         clearStoredAuth();
         resetHistoryState();
+        resetTaskState();
         elements.messages.replaceChildren();
         elements.emptyState.hidden = false;
         elements.typing.hidden = true;
@@ -1198,6 +1722,7 @@
         setSending(false);
         clearStoredAuth();
         resetHistoryState();
+        resetTaskState();
         elements.messages.replaceChildren();
         elements.emptyState.hidden = false;
         elements.typing.hidden = true;
@@ -1563,6 +2088,18 @@
             }
         });
 
+        elements.taskForm.addEventListener("submit", handleTaskSubmit);
+        elements.taskCancel.addEventListener("click", cancelTaskEdit);
+        elements.tasksRefresh.addEventListener("click", () =>
+            loadTasks({ announce: true })
+        );
+        elements.navTasks.addEventListener("click", () =>
+            setView("tasks", { focus: false })
+        );
+        elements.navAssistant.addEventListener("click", () =>
+            setView("assistant", { focus: false })
+        );
+
         elements.composer.addEventListener("submit", handleComposerSubmit);
         elements.prompt.addEventListener("input", updateComposer);
         elements.prompt.addEventListener("keydown", handlePromptKeydown);
@@ -1580,7 +2117,7 @@
 
         for (const button of document.querySelectorAll("[data-prompt]")) {
             button.addEventListener("click", () => {
-                closeSidebar();
+                setView("assistant");
                 sendPrompt(button.dataset.prompt || "");
             });
         }
@@ -1622,6 +2159,7 @@
             if (error.status === 401) {
                 clearStoredAuth();
                 resetHistoryState();
+                resetTaskState();
                 elements.messages.replaceChildren();
                 elements.emptyState.hidden = false;
                 showAuth("Your session expired. Please sign in again.", "info", {
@@ -1631,10 +2169,6 @@
                 // Keep the token: the API may simply be unreachable right now.
                 loadHistoryForUser();
                 showWorkspace();
-                showChatAlert(
-                    "We could not verify your session. Check your connection, then try sending a message.",
-                    "error"
-                );
             }
         }
     }

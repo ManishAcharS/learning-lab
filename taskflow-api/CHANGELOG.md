@@ -46,10 +46,19 @@ which contained unauthenticated task CRUD backed by SQLite.
   provider, and malformed-response failures, plus instruction/input separation
   and log-redaction checks. No test requires a real key or makes a paid call.
 - **Browser UI served by FastAPI** at `/`: a responsive sign-in/registration
-  screen and a polished chat workspace for `/ai/ask`. It uses only HTML, CSS,
-  and vanilla JavaScript, keeps the JWT in `sessionStorage`, attaches the Bearer
-  header automatically, renders messages with DOM text nodes, and handles 401,
-  422, 429, 502, 503, 504, and network failures without exposing secrets.
+  screen, an authenticated task dashboard, and a chat workspace for `/ai/ask`.
+  It uses only HTML, CSS, and vanilla JavaScript, keeps the JWT in
+  `sessionStorage`, attaches the Bearer header automatically, renders messages
+  with DOM text nodes, and handles 401, 422, 429, 502, 503, 504, and network
+  failures without exposing secrets.
+- **Task dashboard** as the default screen after sign-in: lists only the
+  authenticated user's tasks through the existing `/tasks` API, supports
+  creating and editing title/description, completing or reopening a task, and
+  deleting after confirmation. Loading, empty, and error states are included,
+  and the assistant is available as a separate navigation section.
+- **Offline AI failure coverage** for normal structured output, malformed JSON,
+  empty provider output, HTTP 429, HTTP 500, and provider timeouts. The tests
+  inject fake provider clients and require no Gemini key or network call.
 - **Safe Markdown answer rendering** for headings, paragraphs, emphasis, lists,
   task items, quotes, rules, inline code, fenced code, spacing, and line breaks.
   Escaped Markdown and HTML entities are normalized, and model output is never

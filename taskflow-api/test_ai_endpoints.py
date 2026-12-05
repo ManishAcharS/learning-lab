@@ -3,10 +3,13 @@
 No test requires a real Gemini key or makes a network call to the provider.
 """
 
+import json
 from contextlib import contextmanager
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from google.genai import _interactions_errors as interaction_errors
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -62,6 +65,61 @@ class FakeAIService:
             source_refs=self.source_refs,
             uncertainty=self.uncertainty,
         )
+
+
+PROVIDER_REQUEST = httpx2.Request(
+    "POST",
+    "https://generativelanguage.googleapis.com/v1beta/interactions",
+)
+
+
+class FakeInteraction:
+    """Minimal stand-in for a Gemini Interaction object."""
+
+    def __init__(self, output_text):
+        self.output_text = output_text
+
+
+class FakeInteractions:
+    """Async provider seam that returns text or raises a configured error."""
+
+    def __init__(self, *, output_text=None, error=None):
+        self.output_text = output_text
+        self.error = error
+
+    async def create(self, **kwargs):
+        if self.error is not None:
+            raise self.error
+        return FakeInteraction(self.output_text)
+
+
+class FakeAio:
+    def __init__(self, interactions):
+        self.interactions = interactions
+
+
+class FakeProviderClient:
+    def __init__(self, interactions):
+        self.aio = FakeAio(interactions)
+
+
+def provider_service(*, output_text=None, error=None):
+    """Build the real service around an offline fake provider client."""
+    return AIService(
+        api_key="test-only-key",
+        model="test-model",
+        client=FakeProviderClient(
+            FakeInteractions(output_text=output_text, error=error)
+        ),
+    )
+
+
+def provider_http_error(error_type, status_code):
+    return error_type(
+        "provider internal detail",
+        response=httpx2.Response(status_code, request=PROVIDER_REQUEST),
+        body=None,
+    )
 
 
 @contextmanager
@@ -170,6 +228,97 @@ def test_ask_returns_the_structured_answer(client, user):
     # The route trims user input before handing it to the service.
     assert fake.calls == ["How should I plan the release?"]
     assert response.headers[REQUEST_ID_HEADER]
+
+
+def test_mocked_provider_response_returns_the_validated_answer(client, user):
+    service = provider_service(
+        output_text=json.dumps(
+            {
+                "answer": "## Plan\n\n1. Freeze scope.\n2. Ship.",
+                "source_refs": ["Release runbook"],
+                "uncertainty": "Assumes the release window is unchanged.",
+            }
+        )
+    )
+
+    with override_ai_service(service):
+        response = ask(
+            client,
+            auth_headers(user),
+            {"prompt": "How should I plan the release?"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "## Plan\n\n1. Freeze scope.\n2. Ship.",
+        "source_refs": ["Release runbook"],
+        "uncertainty": "Assumes the release window is unchanged.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("output_text", "error_factory", "expected_status", "expected_detail"),
+    [
+        (
+            "this is not JSON",
+            None,
+            502,
+            "AI service returned an invalid response",
+        ),
+        ("   ", None, 502, "AI service returned an invalid response"),
+        (
+            None,
+            lambda: provider_http_error(interaction_errors.RateLimitError, 429),
+            429,
+            "AI service rate limit exceeded",
+        ),
+        (
+            None,
+            lambda: provider_http_error(
+                interaction_errors.InternalServerError, 500
+            ),
+            502,
+            "AI service unavailable",
+        ),
+        (
+            None,
+            lambda: interaction_errors.APITimeoutError(
+                request=PROVIDER_REQUEST
+            ),
+            504,
+            "AI service timed out",
+        ),
+    ],
+    ids=[
+        "malformed-json",
+        "empty-output",
+        "provider-429",
+        "provider-500",
+        "provider-timeout",
+    ],
+)
+def test_mocked_provider_failures_return_safe_http_errors(
+    client,
+    user,
+    output_text,
+    error_factory,
+    expected_status,
+    expected_detail,
+):
+    error = error_factory() if error_factory else None
+    service = provider_service(output_text=output_text, error=error)
+
+    with override_ai_service(service):
+        response = ask(
+            client,
+            auth_headers(user),
+            {"prompt": "How should I plan the release?"},
+        )
+
+    # Provider failures and malformed output never escape as an unhandled 500.
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": expected_detail}
+    assert "provider internal detail" not in response.text
 
 
 def test_ask_requires_authentication_without_calling_the_provider(client):

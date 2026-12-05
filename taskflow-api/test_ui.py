@@ -2,8 +2,8 @@
 
 These cover the static UI route, the assets it references, and the exact API
 contracts the browser JavaScript uses (registration, form login, Bearer
-authentication, and the authenticated AI request). No browser or network access
-is required.
+authentication, task CRUD, and the authenticated AI request). No browser or
+network access is required.
 """
 
 from datetime import timedelta
@@ -131,9 +131,46 @@ def test_root_serves_the_browser_client(client):
     assert '<div id="app-shell"' in body
     assert 'id="login-form"' in body
     assert 'id="register-form"' in body
+    assert 'id="tasks-view"' in body
+    assert 'id="task-form"' in body
+    assert 'id="task-title"' in body
+    assert 'id="task-description"' in body
+    assert 'id="task-list"' in body
+    assert 'id="nav-tasks"' in body
+    assert 'id="nav-assistant"' in body
+    assert 'id="assistant-view"' in body
     assert 'id="composer"' in body
     assert "/static/styles.css" in body
     assert "/static/app.js" in body
+
+
+def test_task_dashboard_is_the_default_workspace(client):
+    body = client.get("/").text
+
+    assert 'id="nav-tasks" class="nav-item is-active"' in body
+    assert (
+        'id="assistant-view" class="assistant-view" '
+        'aria-label="TaskFlow AI assistant" hidden'
+    ) in body
+    assert 'id="task-title"' in body
+    assert 'maxlength="120"' in body
+    assert 'id="task-description"' in body
+    assert 'maxlength="2000"' in body
+
+
+def test_task_dashboard_uses_existing_crud_contracts(client):
+    javascript = client.get("/static/app.js").text
+
+    assert "function loadTasks" in javascript
+    assert "function handleTaskSubmit" in javascript
+    assert "function toggleTask" in javascript
+    assert "function deleteTask" in javascript
+    assert "/tasks?limit=" in javascript
+    assert "sort_by=id&sort_order=desc" in javascript
+    assert 'method: "PATCH"' in javascript
+    assert 'method: "DELETE"' in javascript
+    assert "window.confirm" in javascript
+    assert "setView(\"tasks\")" in javascript
 
 
 def test_root_is_not_part_of_the_api_schema(client):
@@ -209,6 +246,9 @@ def test_styles_include_dark_theme_and_document_typography(client):
     assert ".markdown" in stylesheet
     assert ".markdown pre" in stylesheet
     assert ".conversation-delete" in stylesheet
+    assert ".tasks-view" in stylesheet
+    assert ".task-card" in stylesheet
+    assert ".task-checkbox" in stylesheet
 
 
 def test_ui_assets_do_not_contain_provider_secrets_or_model_keys(client):
