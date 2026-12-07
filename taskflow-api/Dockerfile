@@ -45,7 +45,7 @@ COPY --from=builder /opt/venv /opt/venv
 # inside the container. Never copy .env, .git, local databases, or tests.
 COPY --chown=taskflow:taskflow \
     main.py database.py deps.py models.py security.py rate_limit.py \
-    observability.py ai_service.py ./
+    observability.py ai_service.py document_extractor.py ./
 COPY --chown=taskflow:taskflow static ./static
 COPY --chown=taskflow:taskflow alembic ./alembic
 COPY --chown=taskflow:taskflow alembic.ini ./

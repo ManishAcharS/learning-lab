@@ -318,6 +318,45 @@ Automated tests inject a fake provider and never require a real key or make
 provider calls. To exercise the real provider, set both variables locally and
 send a Bearer token from `/auth/login`.
 
+### Document text extraction
+
+`document_extractor.py` is a standalone local-file utility. It is not connected
+to a browser upload form or the Gemini endpoint yet.
+
+Supported formats:
+
+- `.txt` — UTF-8 plain text.
+- `.md` — UTF-8 Markdown. The text is returned as written, so headings, lists,
+  links, and fenced code blocks are preserved.
+- `.pdf` — text extracted with PyMuPDF from text-based PDF pages.
+
+The utility returns an `ExtractedDocument` containing `text`, `filename`,
+`format`, `page_count` (PDF only), `status`, and any `warnings`. A PDF with some
+blank pages returns status `partial` and a warning, as long as at least one page
+contains text. Missing files, unsupported extensions, empty files, invalid PDFs,
+oversized files, and PDFs with no extractable text raise typed
+`DocumentExtractionError` subclasses instead of returning an empty success.
+
+```python
+from document_extractor import extract_document
+
+document = extract_document("notes.pdf")
+print(document.filename, document.format.value, document.page_count)
+print(document.status.value)
+print(document.text)
+```
+
+Limitations:
+
+- The default maximum file size is 10 MiB. Pass `max_bytes=` to use a different
+  limit.
+- PDF extraction only reads an existing text layer. Scanned or image-only PDFs
+  require OCR, which is not implemented; they raise `NoExtractableTextError`.
+- Encrypted, corrupt, and unsupported PDFs raise `InvalidPDFError`.
+- No file upload, storage, OCR, embeddings, RAG, or vector database is included.
+- PyMuPDF is dual-licensed under AGPL-3.0 or a commercial Artifex license. A
+  commercial license is required if the AGPL terms do not fit the deployment.
+
 ### Browser UI
 
 The same FastAPI process serves a self-contained browser client at `/`:
@@ -690,6 +729,7 @@ taskflow-api/
 |-- security.py                 # JWT and password hashing utilities
 |-- rate_limit.py               # Per-IP login rate limiting
 |-- observability.py            # Request IDs, safe logging, and redaction
+|-- document_extractor.py       # Local TXT/Markdown/PDF text extraction
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
 |-- alembic/versions/           # Baseline, soft-delete, and comments revisions
@@ -705,6 +745,7 @@ taskflow-api/
 |-- test_observability.py       # Request logging, IDs, and safe error tests
 |-- test_openapi.py             # OpenAPI validity and schema-sync tests
 |-- test_packaging.py           # Dockerfile runtime-module and static-UI checks
+|-- test_document_extractor.py  # Offline TXT/Markdown/PDF extraction tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
@@ -751,13 +792,26 @@ provider response, provider HTTP 429 and 500 errors, and provider timeouts. All
 failures become the documented safe HTTP response, never an unhandled 500 or raw
 provider text.
 
+### Document extraction tests
+
+The extraction tests generate their own TXT, Markdown, and PDF files in pytest's
+temporary directory. They make no network calls and require no external files:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_document_extractor.py
+```
+
+They cover plain text, Markdown structure, text-based PDFs, partial PDFs with
+blank pages, empty files, unsupported extensions, corrupt PDFs, image-only PDFs,
+missing files, oversized files, and invalid UTF-8.
+
 ### Coverage
 
 The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.

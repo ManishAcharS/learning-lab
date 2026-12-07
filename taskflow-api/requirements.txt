@@ -1,6 +1,7 @@
 # Runtime dependencies (requires Python 3.11+)
 fastapi==0.148.0
 pydantic==2.14.1
+PyMuPDF==1.28.2
 google-genai==3.7.0
 python-dotenv==1.2.4
 PyJWT==2.15.1
