@@ -170,6 +170,7 @@ valid Bearer JWT.
 | `POST` | `/tasks/{task_id}/comments` | Add a comment to an owned task. The author comes from the JWT. | `201` |
 | `GET` | `/tasks/{task_id}/comments` | List an owned task's comments, newest first, with `limit` and `offset`. | `200` |
 | `POST` | `/ai/ask` | Ask the project assistant a length-limited planning question through the configured LLM provider. | `200` |
+| `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB. Nothing is stored or sent to the AI provider. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -188,9 +189,13 @@ ownership because `TaskUpdate` only accepts task-owned fields.
 
 | Status | Cause | Response body |
 | --- | --- | --- |
+| `400` | The upload has no file part or zero bytes | `{"detail": "The uploaded file is empty."}` |
 | `401` | JWT is missing, malformed, expired, tampered with, or references no user | `{"detail": "Could not validate credentials"}` |
 | `403` | The task exists but belongs to another user | `{"detail": "Not authorized to access this task"}` |
+| `413` | An upload exceeds the configured size limit | `{"detail": "File exceeds the 5242880-byte upload limit."}` |
+| `415` | An upload extension or declared media type is unsupported | `{"detail": "Unsupported file type. Allowed extensions: .txt, .md, .pdf."}` |
 | `422` | Body, query, or path validation fails | `{"error": "validation_error", "fields": [{"field": "title", "message": "..."}]}` |
+| `422` | Upload content is invalid, mismatched, unnamed, or has no extractable text | `{"detail": "The file content is invalid or contains no extractable text. Scanned PDFs require OCR, which is not supported."}` |
 | `404` | No task exists with the requested ID | `{"detail": "Task not found"}` |
 | `429` | The per-IP login limit is exceeded | `{"detail": "Rate limit exceeded"}` plus `Retry-After` |
 | `429` | The AI provider's own rate limit rejects an `/ai/ask` request | `{"detail": "AI service rate limit exceeded"}` |
@@ -320,8 +325,9 @@ send a Bearer token from `/auth/login`.
 
 ### Document text extraction
 
-`document_extractor.py` is a standalone local-file utility. It is not connected
-to a browser upload form or the Gemini endpoint yet.
+`document_extractor.py` is a standalone local-file utility. Its bytes-based entry
+point is used by `POST /documents/upload`; it is still not connected to a browser
+upload form or the Gemini endpoint.
 
 Supported formats:
 
@@ -353,9 +359,48 @@ Limitations:
 - PDF extraction only reads an existing text layer. Scanned or image-only PDFs
   require OCR, which is not implemented; they raise `NoExtractableTextError`.
 - Encrypted, corrupt, and unsupported PDFs raise `InvalidPDFError`.
-- No file upload, storage, OCR, embeddings, RAG, or vector database is included.
+- The extraction utility itself has no storage; the upload endpoint validates
+  files in memory without persisting them. No OCR, embeddings, RAG, or vector
+  database is included.
 - PyMuPDF is dual-licensed under AGPL-3.0 or a commercial Artifex license. A
   commercial license is required if the AGPL terms do not fit the deployment.
+
+### Document uploads
+
+`POST /documents/upload` accepts one authenticated multipart file and validates
+it with `document_extractor.py`. It does not persist the document, return its
+text, or send it to Gemini.
+
+- **Authentication:** a Bearer JWT is required, like the task and AI routes.
+- **Formats:** `.txt` with `text/plain`; `.md` with `text/markdown`,
+  `text/x-markdown`, or `text/plain`; and `.pdf` with `application/pdf`.
+  Parameters such as `; charset=utf-8` are ignored.
+- **Size limit:** 5 MiB by default. Set `TASKFLOW_DOCUMENT_MAX_BYTES` to a
+  positive byte count to change it. Blank, invalid, or non-positive values keep
+  the default instead of disabling the limit.
+- **Bounded reads:** the multipart body is read in 64 KiB chunks and rejected as
+  soon as the limit is crossed, so an oversized upload is never fully buffered.
+- **Untrusted names:** the filename is reduced to a safe display name. Path
+  separators, control characters, and traversal components are removed, and the
+  name is never used as a filesystem path. Processing is entirely in memory.
+- **Content checks:** PDFs must start with `%PDF-`, and text formats must not
+  contain NUL bytes. The existing extractor then validates UTF-8, PDF pages, and
+  the presence of a text layer. Scanned PDFs require OCR and are rejected.
+
+The response contains a generated (non-persisted) `id`, the safe `filename`,
+`format`, `status` (`uploaded`), `extraction_status` (`success` or `partial`),
+`size_bytes`, and the PDF `page_count` when applicable. `warnings` explains
+partial PDFs. File content and internal paths are never returned.
+
+Expected errors use the existing `{"detail": "..."}` shape:
+
+| Status | Cause |
+| --- | --- |
+| `400` | No file part or zero bytes |
+| `401` | Missing, invalid, expired, or user-less Bearer token |
+| `413` | The upload exceeds the configured limit |
+| `415` | Unsupported extension or inconsistent declared media type |
+| `422` | Invalid content, invalid UTF-8, corrupt PDF, no extractable text, or a malformed/unnamed multipart part |
 
 ### Browser UI
 
@@ -688,6 +733,24 @@ curl.exe -i -X POST "$base/tasks/$taskId/restore" -H $authHeader
 Expected `200` with the restored task. Restore is idempotent: calling it again
 on an active task returns `200` with the unchanged task.
 
+#### 13. `POST /documents/upload` — Bearer token required
+
+```powershell
+curl.exe -i -X POST "$base/documents/upload" `
+  -H $authHeader `
+  -F "file=@.\README.md;type=text/markdown"
+```
+
+Expected `200` with safe metadata such as:
+
+```json
+{"id":"4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c","filename":"README.md","format":"md","status":"uploaded","extraction_status":"success","size_bytes":12345,"page_count":null,"warnings":[]}
+```
+
+The identifier is generated per request because uploads are not stored. An
+oversized file returns `413`, an unsupported type returns `415`, and invalid
+content returns `422`. None of those responses include a filesystem path.
+
 #### More error checks
 
 ```powershell
@@ -730,6 +793,7 @@ taskflow-api/
 |-- rate_limit.py               # Per-IP login rate limiting
 |-- observability.py            # Request IDs, safe logging, and redaction
 |-- document_extractor.py       # Local TXT/Markdown/PDF text extraction
+|-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
 |-- alembic/versions/           # Baseline, soft-delete, and comments revisions
@@ -746,6 +810,7 @@ taskflow-api/
 |-- test_openapi.py             # OpenAPI validity and schema-sync tests
 |-- test_packaging.py           # Dockerfile runtime-module and static-UI checks
 |-- test_document_extractor.py  # Offline TXT/Markdown/PDF extraction tests
+|-- test_document_upload.py     # Offline document-upload endpoint tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
@@ -805,13 +870,26 @@ They cover plain text, Markdown structure, text-based PDFs, partial PDFs with
 blank pages, empty files, unsupported extensions, corrupt PDFs, image-only PDFs,
 missing files, oversized files, and invalid UTF-8.
 
+### Document upload tests
+
+The upload tests use an isolated temporary SQLite database and generated file
+bytes. They make no network calls and persist no uploads:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_document_upload.py
+```
+
+They cover valid TXT, Markdown, and text-based PDF uploads plus missing, empty,
+unsupported, mismatched, oversized, path-traversal, unauthenticated, invalid
+UTF-8, and malformed PDF inputs.
+
 ### Coverage
 
 The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=document_uploads --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.

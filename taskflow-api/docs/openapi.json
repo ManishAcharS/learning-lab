@@ -1265,6 +1265,92 @@
           }
         ]
       }
+    },
+    "/documents/upload": {
+      "post": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Upload and validate a document",
+        "description": "Accepts one authenticated multipart upload with an extension of `.txt`, `.md`, or `.pdf`. Filenames and declared media types are untrusted: the filename is reduced to a safe display name, never used as a path, and the extension must agree with the media type and actual content. The file is read in bounded chunks, validated with the existing extraction utility, and discarded. Nothing is stored, so the returned identifier is ephemeral. Scanned PDFs require OCR and are rejected.",
+        "operationId": "upload_document_documents_upload_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_document_documents_upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Safe upload metadata and the extraction outcome. File content and internal paths are never returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentUploadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The upload has no file part or zero bytes.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The uploaded file is empty."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The upload exceeds the configured size limit.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "File exceeds the 5242880-byte upload limit."
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The extension or declared media type is not supported.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Unsupported file type. Allowed extensions: .txt, .md, .pdf."
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The content does not match its format or has no extractable text. Scanned PDFs require OCR, which is not supported.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "The uploaded file is not a valid PDF."
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1386,6 +1472,25 @@
         ],
         "title": "Body_login_auth_login_post"
       },
+      "Body_upload_document_documents_upload_post": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File",
+            "description": "Document to validate: .txt, .md, or .pdf."
+          }
+        },
+        "type": "object",
+        "title": "Body_upload_document_documents_upload_post"
+      },
       "CommentCreate": {
         "properties": {
           "body": {
@@ -1469,6 +1574,113 @@
           "created_at": "2026-11-28T10:20:00Z",
           "id": 7,
           "task_id": 42
+        }
+      },
+      "DocumentUploadResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Generated identifier for this upload. Nothing is persisted.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename",
+            "description": "Safe display name derived from the uploaded filename.",
+            "examples": [
+              "release-notes.md"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "txt",
+              "md",
+              "pdf"
+            ],
+            "title": "Format",
+            "description": "Detected document format.",
+            "examples": [
+              "md"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "const": "uploaded",
+            "title": "Status",
+            "description": "Upload status. Extraction success is reported separately.",
+            "examples": [
+              "uploaded"
+            ]
+          },
+          "extraction_status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "partial"
+            ],
+            "title": "Extraction Status",
+            "description": "Whether every page contained text. ``partial`` means at least one page had no extractable text.",
+            "examples": [
+              "success"
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "description": "Number of bytes received.",
+            "examples": [
+              128
+            ]
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count",
+            "description": "PDF page count, or null for text and Markdown.",
+            "examples": [
+              null
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Non-fatal extraction warnings, such as pages needing OCR."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "format",
+          "status",
+          "extraction_status",
+          "size_bytes"
+        ],
+        "title": "DocumentUploadResponse",
+        "description": "Safe metadata for an accepted upload; file content is never returned.",
+        "example": {
+          "extraction_status": "success",
+          "filename": "release-notes.md",
+          "format": "md",
+          "id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+          "size_bytes": 128,
+          "status": "uploaded",
+          "warnings": []
         }
       },
       "HealthResponse": {

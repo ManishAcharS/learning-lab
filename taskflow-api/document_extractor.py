@@ -130,72 +130,76 @@ def _detect_format(path: Path) -> DocumentFormat:
         ) from None
 
 
-def _read_text(path: Path, document_format: DocumentFormat) -> ExtractedDocument:
-    """Read a UTF-8 text or Markdown file without altering its structure."""
+def _decode_text(
+    data: bytes,
+    filename: str,
+    document_format: DocumentFormat,
+) -> ExtractedDocument:
+    """Decode UTF-8 text or Markdown bytes without altering their structure."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise DocumentDecodeError(
-            f"Document is not valid UTF-8: '{path.name}'."
-        ) from None
-    except OSError:
-        raise DocumentReadError(
-            f"Could not read document: '{path.name}'."
+            f"Document is not valid UTF-8: '{filename}'."
         ) from None
 
+    # Match text-mode universal newlines so both entry points return the same
+    # normalized text regardless of the platform that created the file.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
     if not text.strip():
-        raise DocumentEmptyError(f"Document is empty: '{path.name}'.")
+        raise DocumentEmptyError(f"Document is empty: '{filename}'.")
 
     return ExtractedDocument(
         text=text,
-        filename=path.name,
+        filename=filename,
         format=document_format,
         page_count=None,
         status=ExtractionStatus.SUCCESS,
     )
 
 
-def _extract_pdf(path: Path) -> ExtractedDocument:
-    """Extract text from every page of a text-based PDF."""
+def _read_text(path: Path, document_format: DocumentFormat) -> ExtractedDocument:
+    """Read a UTF-8 text or Markdown file without altering its structure."""
     try:
-        pdf = pymupdf.open(path)
-    except (pymupdf.FileDataError, OSError, RuntimeError, ValueError):
-        raise InvalidPDFError(
-            f"PDF could not be read: '{path.name}'. "
-            "It may be corrupt, password-protected, or unsupported."
+        data = path.read_bytes()
+    except OSError:
+        raise DocumentReadError(
+            f"Could not read document: '{path.name}'."
         ) from None
+    return _decode_text(data, path.name, document_format)
 
-    try:
-        if pdf.needs_pass:
+
+def _pdf_result(pdf, filename: str) -> ExtractedDocument:
+    """Collect text and warnings from an already-open PDF."""
+    if pdf.needs_pass:
+        raise InvalidPDFError(
+            f"PDF is password-protected and cannot be read: '{filename}'."
+        )
+
+    page_count = pdf.page_count
+    if page_count < 1:
+        raise InvalidPDFError(f"PDF contains no pages: '{filename}'.")
+
+    useful_pages: list[str] = []
+    empty_pages: list[int] = []
+    for page_number, page in enumerate(pdf, start=1):
+        try:
+            page_text = page.get_text("text")
+        except (pymupdf.FileDataError, RuntimeError, ValueError):
             raise InvalidPDFError(
-                f"PDF is password-protected and cannot be read: '{path.name}'."
-            )
+                f"PDF could not be read: '{filename}'."
+            ) from None
 
-        page_count = pdf.page_count
-        if page_count < 1:
-            raise InvalidPDFError(f"PDF contains no pages: '{path.name}'.")
-
-        useful_pages: list[str] = []
-        empty_pages: list[int] = []
-        for page_number, page in enumerate(pdf, start=1):
-            try:
-                page_text = page.get_text("text")
-            except (pymupdf.FileDataError, RuntimeError, ValueError):
-                raise InvalidPDFError(
-                    f"PDF could not be read: '{path.name}'."
-                ) from None
-
-            cleaned = page_text.strip()
-            if cleaned:
-                useful_pages.append(cleaned)
-            else:
-                empty_pages.append(page_number)
-    finally:
-        pdf.close()
+        cleaned = page_text.strip()
+        if cleaned:
+            useful_pages.append(cleaned)
+        else:
+            empty_pages.append(page_number)
 
     if not useful_pages:
         raise NoExtractableTextError(
-            f"No extractable text found in '{path.name}'. "
+            f"No extractable text found in '{filename}'. "
             "It may be a scanned image PDF; OCR is required but is not "
             "supported."
         )
@@ -213,12 +217,44 @@ def _extract_pdf(path: Path) -> ExtractedDocument:
 
     return ExtractedDocument(
         text="\n\n".join(useful_pages),
-        filename=path.name,
+        filename=filename,
         format=DocumentFormat.PDF,
         page_count=page_count,
         status=status,
         warnings=tuple(warnings),
     )
+
+
+def _extract_pdf(path: Path) -> ExtractedDocument:
+    """Extract text from every page of a text-based PDF file."""
+    try:
+        pdf = pymupdf.open(path)
+    except (pymupdf.FileDataError, OSError, RuntimeError, ValueError):
+        raise InvalidPDFError(
+            f"PDF could not be read: '{path.name}'. "
+            "It may be corrupt, password-protected, or unsupported."
+        ) from None
+
+    try:
+        return _pdf_result(pdf, path.name)
+    finally:
+        pdf.close()
+
+
+def _extract_pdf_bytes(data: bytes, filename: str) -> ExtractedDocument:
+    """Extract text from an in-memory PDF without touching the filesystem."""
+    try:
+        pdf = pymupdf.open(stream=data, filetype="pdf")
+    except (pymupdf.FileDataError, OSError, RuntimeError, ValueError):
+        raise InvalidPDFError(
+            f"PDF could not be read: '{filename}'. "
+            "It may be corrupt, password-protected, or unsupported."
+        ) from None
+
+    try:
+        return _pdf_result(pdf, filename)
+    finally:
+        pdf.close()
 
 
 def extract_document(
@@ -268,3 +304,45 @@ def extract_document(
     if document_format is DocumentFormat.PDF:
         return _extract_pdf(path)
     return _read_text(path, document_format)
+
+
+def extract_document_bytes(
+    data: bytes,
+    *,
+    filename: str,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> ExtractedDocument:
+    """Extract useful text from in-memory document bytes.
+
+    This is the upload-friendly counterpart to :func:`extract_document`. The
+    only use of ``filename`` is to detect the extension and label errors; no
+    file is created, so untrusted names can never escape a directory.
+
+    Args:
+        data: Raw document bytes.
+        filename: Untrusted name used only for format detection and messages.
+        max_bytes: Maximum accepted size. Defaults to 10 MiB.
+
+    Raises:
+        DocumentTooLargeError: ``data`` exceeds ``max_bytes``.
+        DocumentEmptyError: ``data`` has no bytes or no useful text.
+        UnsupportedDocumentError: The extension is not supported.
+        DocumentDecodeError: A text file is not valid UTF-8.
+        InvalidPDFError: The PDF is invalid, encrypted, or unreadable.
+        NoExtractableTextError: The PDF has no text layer, so OCR would be
+            required.
+    """
+    path = Path(filename)
+
+    if len(data) == 0:
+        raise DocumentEmptyError(f"Document is empty: '{path.name}'.")
+    if len(data) > max_bytes:
+        raise DocumentTooLargeError(
+            f"Document is too large: '{path.name}' "
+            f"({len(data)} bytes; limit {max_bytes} bytes)."
+        )
+
+    document_format = _detect_format(path)
+    if document_format is DocumentFormat.PDF:
+        return _extract_pdf_bytes(data, path.name)
+    return _decode_text(data, path.name, document_format)

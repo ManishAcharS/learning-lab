@@ -7,7 +7,17 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from dotenv import dotenv_values, load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
@@ -36,6 +46,11 @@ from deps import (
     AUTHENTICATION_ERROR_DETAIL,
     get_current_active_user,
     get_jwt_secret,
+)
+from document_uploads import (
+    DocumentUpload,
+    DocumentUploadError,
+    process_upload,
 )
 from models import Comment, Task, User
 from observability import (
@@ -1675,3 +1690,171 @@ async def ask_ai(
             status_code=exc.status_code,
             detail=exc.public_detail,
         ) from None
+
+
+class DocumentUploadResponse(BaseModel):
+    """Safe metadata for an accepted upload; file content is never returned."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+                "filename": "release-notes.md",
+                "format": "md",
+                "status": "uploaded",
+                "extraction_status": "success",
+                "size_bytes": 128,
+                "page_count": None,
+                "warnings": [],
+            }
+        }
+    )
+
+    id: str = Field(
+        description="Generated identifier for this upload. Nothing is persisted.",
+        examples=["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
+    )
+    filename: str = Field(
+        description="Safe display name derived from the uploaded filename.",
+        examples=["release-notes.md"],
+    )
+    format: Literal["txt", "md", "pdf"] = Field(
+        description="Detected document format.",
+        examples=["md"],
+    )
+    status: Literal["uploaded"] = Field(
+        description="Upload status. Extraction success is reported separately.",
+        examples=["uploaded"],
+    )
+    extraction_status: Literal["success", "partial"] = Field(
+        description=(
+            "Whether every page contained text. ``partial`` means at least one "
+            "page had no extractable text."
+        ),
+        examples=["success"],
+    )
+    size_bytes: int = Field(
+        ge=0,
+        description="Number of bytes received.",
+        examples=[128],
+    )
+    page_count: int | None = Field(
+        default=None,
+        ge=1,
+        description="PDF page count, or null for text and Markdown.",
+        examples=[None],
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal extraction warnings, such as pages needing OCR.",
+    )
+
+
+UPLOAD_BAD_REQUEST_RESPONSE = {
+    "description": "The upload has no file part or zero bytes.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "The uploaded file is empty."},
+        }
+    },
+}
+UPLOAD_TOO_LARGE_RESPONSE = {
+    "description": "The upload exceeds the configured size limit.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "File exceeds the 5242880-byte upload limit."},
+        }
+    },
+}
+UPLOAD_UNSUPPORTED_RESPONSE = {
+    "description": "The extension or declared media type is not supported.",
+    "content": {
+        "application/json": {
+            "example": {
+                "detail": "Unsupported file type. Allowed extensions: "
+                ".txt, .md, .pdf."
+            },
+        }
+    },
+}
+UPLOAD_INVALID_CONTENT_RESPONSE = {
+    "description": (
+        "The content does not match its format or has no extractable text. "
+        "Scanned PDFs require OCR, which is not supported."
+    ),
+    "content": {
+        "application/json": {
+            "example": {
+                "detail": "The uploaded file is not a valid PDF.",
+            },
+        }
+    },
+}
+
+
+@app.post(
+    "/documents/upload",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Documents"],
+    summary="Upload and validate a document",
+    description=(
+        "Accepts one authenticated multipart upload with an extension of "
+        "`.txt`, `.md`, or `.pdf`. Filenames and declared media types are "
+        "untrusted: the filename is reduced to a safe display name, never used "
+        "as a path, and the extension must agree with the media type and actual "
+        "content. The file is read in bounded chunks, validated with the existing "
+        "extraction utility, and discarded. Nothing is stored, so the returned "
+        "identifier is ephemeral. Scanned PDFs require OCR and are rejected."
+    ),
+    response_description=(
+        "Safe upload metadata and the extraction outcome. File content and "
+        "internal paths are never returned."
+    ),
+    responses={
+        400: UPLOAD_BAD_REQUEST_RESPONSE,
+        401: UNAUTHORIZED_RESPONSE,
+        413: UPLOAD_TOO_LARGE_RESPONSE,
+        415: UPLOAD_UNSUPPORTED_RESPONSE,
+        422: UPLOAD_INVALID_CONTENT_RESPONSE,
+    },
+)
+async def upload_document(
+    current_user: CurrentUser,
+    file: Annotated[
+        UploadFile | None,
+        File(description="Document to validate: .txt, .md, or .pdf."),
+    ] = None,
+) -> DocumentUploadResponse:
+    """Validate one document upload without persisting it.
+
+    A missing file part returns a clear 400 instead of relying on multipart
+    parsing details. Expected validation failures become safe ``{"detail": ...}``
+    responses; exception text and temporary paths are never forwarded.
+    """
+    if file is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No file was uploaded.",
+        )
+
+    try:
+        upload: DocumentUpload = await process_upload(file)
+    except DocumentUploadError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from None
+    finally:
+        await file.close()
+
+    return DocumentUploadResponse(
+        id=upload.id,
+        filename=upload.filename,
+        format=upload.format.value,
+        status=upload.status,
+        extraction_status=upload.extraction_status,
+        size_bytes=upload.size_bytes,
+        page_count=upload.page_count,
+        warnings=list(upload.warnings),
+    )
