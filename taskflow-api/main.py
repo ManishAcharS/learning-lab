@@ -1693,7 +1693,7 @@ async def ask_ai(
 
 
 class DocumentUploadResponse(BaseModel):
-    """Safe metadata for an accepted upload; file content is never returned."""
+    """Metadata plus normalized text for an accepted upload."""
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -1706,6 +1706,7 @@ class DocumentUploadResponse(BaseModel):
                 "size_bytes": 128,
                 "page_count": None,
                 "warnings": [],
+                "text": "# Release notes\n\n- First item\n- Second item",
             }
         }
     )
@@ -1747,6 +1748,13 @@ class DocumentUploadResponse(BaseModel):
     warnings: list[str] = Field(
         default_factory=list,
         description="Non-fatal extraction warnings, such as pages needing OCR.",
+    )
+    text: str = Field(
+        description=(
+            "Normalized extracted text. Untrusted content is returned as plain "
+            "JSON only to the authenticated uploader; it is never persisted."
+        ),
+        examples=["# Release notes\n\n- First item\n- Second item"],
     )
 
 
@@ -1804,12 +1812,14 @@ UPLOAD_INVALID_CONTENT_RESPONSE = {
         "untrusted: the filename is reduced to a safe display name, never used "
         "as a path, and the extension must agree with the media type and actual "
         "content. The file is read in bounded chunks, validated with the existing "
-        "extraction utility, and discarded. Nothing is stored, so the returned "
-        "identifier is ephemeral. Scanned PDFs require OCR and are rejected."
+        "extraction utility, normalized, and discarded. The normalized text is "
+        "returned to the authenticated uploader but never persisted, so the "
+        "returned identifier is ephemeral. Scanned PDFs require OCR and are "
+        "rejected."
     ),
     response_description=(
-        "Safe upload metadata and the extraction outcome. File content and "
-        "internal paths are never returned."
+        "Safe upload metadata, the extraction outcome, and normalized text. "
+        "Internal paths are never returned."
     ),
     responses={
         400: UPLOAD_BAD_REQUEST_RESPONSE,
@@ -1857,4 +1867,5 @@ async def upload_document(
         size_bytes=upload.size_bytes,
         page_count=upload.page_count,
         warnings=list(upload.warnings),
+        text=upload.text,
     )

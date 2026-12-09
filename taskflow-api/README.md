@@ -365,11 +365,41 @@ Limitations:
 - PyMuPDF is dual-licensed under AGPL-3.0 or a commercial Artifex license. A
   commercial license is required if the AGPL terms do not fit the deployment.
 
+### Text normalization
+
+`text_normalization.py` is a separate, reusable step that cleans extracted text
+before downstream use. It does not read files, call the extractor, or write
+anything.
+
+```python
+from text_normalization import normalize_text
+
+clean = normalize_text("  First\t\tparagraph  \r\n\r\n\r\nSecond   paragraph\r\n")
+# "First paragraph\n\nSecond paragraph"
+```
+
+Normalization:
+
+- converts `CRLF` and lone `CR` to `LF`;
+- removes disallowed control characters, including bidirectional formatting
+  overrides, while keeping newlines and tabs;
+- strips trailing whitespace from every line and the overall result;
+- collapses repeated spaces and tabs between words while preserving leading
+  Markdown indentation;
+- keeps whitespace inside fenced Markdown code blocks;
+- reduces runs of blank lines to one blank line, preserving paragraph breaks;
+- preserves Unicode, punctuation, headings, lists, links, and other text.
+
+Limitations: indented (non-fenced) code blocks still have internal runs of
+spaces collapsed, and normalization does not perform Unicode form conversion,
+spell checking, or language detection.
+
 ### Document uploads
 
-`POST /documents/upload` accepts one authenticated multipart file and validates
-it with `document_extractor.py`. It does not persist the document, return its
-text, or send it to Gemini.
+`POST /documents/upload` accepts one authenticated multipart file, validates it
+with `document_extractor.py`, normalizes the extracted text with
+`text_normalization.py`, and returns that text to the caller. It does not
+persist the document or send it to Gemini.
 
 - **Authentication:** a Bearer JWT is required, like the task and AI routes.
 - **Formats:** `.txt` with `text/plain`; `.md` with `text/markdown`,
@@ -389,14 +419,16 @@ text, or send it to Gemini.
 
 The response contains a generated (non-persisted) `id`, the safe `filename`,
 `format`, `status` (`uploaded`), `extraction_status` (`success` or `partial`),
-`size_bytes`, and the PDF `page_count` when applicable. `warnings` explains
-partial PDFs. File content and internal paths are never returned.
+`size_bytes`, the PDF `page_count` when applicable, and `text` with the
+normalized content. `warnings` explains partial PDFs. Uploaded text is treated
+as untrusted: it is returned only as JSON to the authenticated uploader, is
+never rendered as HTML, and is never stored. Internal paths are never returned.
 
 Expected errors use the existing `{"detail": "..."}` shape:
 
 | Status | Cause |
 | --- | --- |
-| `400` | No file part or zero bytes |
+| `400` | No file part, zero bytes, or no usable text after normalization |
 | `401` | Missing, invalid, expired, or user-less Bearer token |
 | `413` | The upload exceeds the configured limit |
 | `415` | Unsupported extension or inconsistent declared media type |
@@ -744,7 +776,7 @@ curl.exe -i -X POST "$base/documents/upload" `
 Expected `200` with safe metadata such as:
 
 ```json
-{"id":"4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c","filename":"README.md","format":"md","status":"uploaded","extraction_status":"success","size_bytes":12345,"page_count":null,"warnings":[]}
+{"id":"4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c","filename":"README.md","format":"md","status":"uploaded","extraction_status":"success","size_bytes":12345,"page_count":null,"warnings":[],"text":"# TaskFlow API\n\nNormalized document text."}
 ```
 
 The identifier is generated per request because uploads are not stored. An
@@ -793,6 +825,7 @@ taskflow-api/
 |-- rate_limit.py               # Per-IP login rate limiting
 |-- observability.py            # Request IDs, safe logging, and redaction
 |-- document_extractor.py       # Local TXT/Markdown/PDF text extraction
+|-- text_normalization.py       # Reusable extraction-text normalization
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
@@ -810,6 +843,7 @@ taskflow-api/
 |-- test_openapi.py             # OpenAPI validity and schema-sync tests
 |-- test_packaging.py           # Dockerfile runtime-module and static-UI checks
 |-- test_document_extractor.py  # Offline TXT/Markdown/PDF extraction tests
+|-- test_text_normalization.py  # Offline whitespace/Unicode normalization tests
 |-- test_document_upload.py     # Offline document-upload endpoint tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
@@ -870,6 +904,16 @@ They cover plain text, Markdown structure, text-based PDFs, partial PDFs with
 blank pages, empty files, unsupported extensions, corrupt PDFs, image-only PDFs,
 missing files, oversized files, and invalid UTF-8.
 
+### Text normalization tests
+
+The normalization tests are pure and offline. They cover CRLF/CR conversion,
+tabs, repeated spaces, blank lines, paragraph preservation, Unicode, punctuation,
+control characters, and fenced Markdown code blocks:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_text_normalization.py
+```
+
 ### Document upload tests
 
 The upload tests use an isolated temporary SQLite database and generated file
@@ -881,7 +925,8 @@ bytes. They make no network calls and persist no uploads:
 
 They cover valid TXT, Markdown, and text-based PDF uploads plus missing, empty,
 unsupported, mismatched, oversized, path-traversal, unauthenticated, invalid
-UTF-8, and malformed PDF inputs.
+UTF-8, malformed PDF, image-only PDF, and normalization-empty inputs. The
+returned text is checked to be normalized.
 
 ### Coverage
 
@@ -889,13 +934,13 @@ The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=document_uploads --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=document_uploads --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 430 tests. Each test creates a fresh SQLite file
+The suite currently contains 475 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The

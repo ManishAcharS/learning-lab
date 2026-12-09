@@ -1272,7 +1272,7 @@
           "Documents"
         ],
         "summary": "Upload and validate a document",
-        "description": "Accepts one authenticated multipart upload with an extension of `.txt`, `.md`, or `.pdf`. Filenames and declared media types are untrusted: the filename is reduced to a safe display name, never used as a path, and the extension must agree with the media type and actual content. The file is read in bounded chunks, validated with the existing extraction utility, and discarded. Nothing is stored, so the returned identifier is ephemeral. Scanned PDFs require OCR and are rejected.",
+        "description": "Accepts one authenticated multipart upload with an extension of `.txt`, `.md`, or `.pdf`. Filenames and declared media types are untrusted: the filename is reduced to a safe display name, never used as a path, and the extension must agree with the media type and actual content. The file is read in bounded chunks, validated with the existing extraction utility, normalized, and discarded. The normalized text is returned to the authenticated uploader but never persisted, so the returned identifier is ephemeral. Scanned PDFs require OCR and are rejected.",
         "operationId": "upload_document_documents_upload_post",
         "requestBody": {
           "content": {
@@ -1285,7 +1285,7 @@
         },
         "responses": {
           "200": {
-            "description": "Safe upload metadata and the extraction outcome. File content and internal paths are never returned.",
+            "description": "Safe upload metadata, the extraction outcome, and normalized text. Internal paths are never returned.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1660,6 +1660,14 @@
             "type": "array",
             "title": "Warnings",
             "description": "Non-fatal extraction warnings, such as pages needing OCR."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Normalized extracted text. Untrusted content is returned as plain JSON only to the authenticated uploader; it is never persisted.",
+            "examples": [
+              "# Release notes\n\n- First item\n- Second item"
+            ]
           }
         },
         "type": "object",
@@ -1669,10 +1677,11 @@
           "format",
           "status",
           "extraction_status",
-          "size_bytes"
+          "size_bytes",
+          "text"
         ],
         "title": "DocumentUploadResponse",
-        "description": "Safe metadata for an accepted upload; file content is never returned.",
+        "description": "Metadata plus normalized text for an accepted upload.",
         "example": {
           "extraction_status": "success",
           "filename": "release-notes.md",
@@ -1680,6 +1689,7 @@
           "id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
           "size_bytes": 128,
           "status": "uploaded",
+          "text": "# Release notes\n\n- First item\n- Second item",
           "warnings": []
         }
       },

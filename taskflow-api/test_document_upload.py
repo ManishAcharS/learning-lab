@@ -5,6 +5,8 @@ document bytes. No test makes a network call or writes to a permanent upload
 directory.
 """
 
+import base64
+
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -24,6 +26,10 @@ TEST_SECRET = (
 TEST_EMAIL = "uploader@example.com"
 TEST_PASSWORD = "SuperSecretPassword123!"
 UPLOAD_URL = "/documents/upload"
+ONE_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+    "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
 
 @pytest.fixture(autouse=True)
@@ -111,6 +117,17 @@ def text_pdf_bytes(*page_texts: str) -> bytes:
         pdf.close()
 
 
+def image_only_pdf_bytes() -> bytes:
+    """Build a one-page PDF with an image and no text layer."""
+    pdf = pymupdf.open()
+    try:
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=ONE_PIXEL_PNG)
+        return pdf.tobytes()
+    finally:
+        pdf.close()
+
+
 def upload(client, headers, *, name, data, content_type):
     """Post one multipart file to the upload endpoint."""
     return client.post(
@@ -139,6 +156,7 @@ def test_valid_plain_text_upload(client, auth_headers):
     assert body["size_bytes"] == len(data)
     assert body["page_count"] is None
     assert body["warnings"] == []
+    assert body["text"] == "First line\nSecond line"
     assert isinstance(body["id"], str) and body["id"]
 
 
@@ -160,6 +178,22 @@ def test_valid_markdown_upload(client, auth_headers):
     assert body["status"] == "uploaded"
     assert body["extraction_status"] == "success"
     assert body["size_bytes"] == len(content)
+    assert body["text"] == "# Release notes\n\n- Keep headings\n- Keep lists"
+
+
+def test_upload_returns_normalized_text(client, auth_headers):
+    data = b"  Hello\t\tworld  \r\n\r\n\r\n\r\nSecond   paragraph\r\n"
+
+    response = upload(
+        client,
+        auth_headers,
+        name="messy.txt",
+        data=data,
+        content_type="text/plain",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Hello world\n\nSecond paragraph"
 
 
 def test_valid_text_based_pdf_upload(client, auth_headers):
@@ -181,6 +215,37 @@ def test_valid_text_based_pdf_upload(client, auth_headers):
     assert body["extraction_status"] == "success"
     assert body["page_count"] == 2
     assert body["size_bytes"] == len(data)
+    assert body["text"] == "Page one text\n\nPage two text"
+
+
+def test_image_only_pdf_reports_no_extractable_text(client, auth_headers):
+    response = upload(
+        client,
+        auth_headers,
+        name="scan.pdf",
+        data=image_only_pdf_bytes(),
+        content_type="application/pdf",
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "no extractable text" in detail
+    assert "OCR" in detail
+
+
+def test_control_only_text_is_rejected_after_normalization(client, auth_headers):
+    response = upload(
+        client,
+        auth_headers,
+        name="controls.txt",
+        data=b"\x01\x02\x03",
+        content_type="text/plain",
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "The uploaded document contains no usable text."
+    }
 
 
 def test_missing_upload_is_rejected(client, auth_headers):

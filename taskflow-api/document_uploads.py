@@ -33,6 +33,7 @@ from document_extractor import (
     UnsupportedDocumentError,
     extract_document_bytes,
 )
+from text_normalization import normalize_text
 
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 MAX_BYTES_ENV_VAR = "TASKFLOW_DOCUMENT_MAX_BYTES"
@@ -64,7 +65,7 @@ class DocumentUploadError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class DocumentUpload:
-    """Validated metadata for one successfully received document."""
+    """Validated metadata and normalized text for one received document."""
 
     id: str
     filename: str
@@ -74,6 +75,7 @@ class DocumentUpload:
     size_bytes: int
     page_count: int | None
     warnings: tuple[str, ...]
+    text: str
 
 
 def max_upload_bytes() -> int:
@@ -229,6 +231,12 @@ async def process_upload(upload: UploadFile) -> DocumentUpload:
     data = await read_bounded(upload, limit)
     validate_content_signature(data, document_format)
     extracted = extract_bytes(data, document_format, limit)
+    text = normalize_text(extracted.text)
+
+    if not text:
+        raise DocumentUploadError(
+            400, "The uploaded document contains no usable text."
+        )
 
     return DocumentUpload(
         id=uuid.uuid4().hex,
@@ -239,4 +247,5 @@ async def process_upload(upload: UploadFile) -> DocumentUpload:
         size_bytes=len(data),
         page_count=extracted.page_count,
         warnings=extracted.warnings,
+        text=text,
     )
