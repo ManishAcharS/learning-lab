@@ -394,6 +394,40 @@ Limitations: indented (non-fenced) code blocks still have internal runs of
 spaces collapsed, and normalization does not perform Unicode form conversion,
 spell checking, or language detection.
 
+### Text chunking
+
+`text_chunking.py` is a separate reusable step for splitting normalized text
+into deterministic chunks. It does not call the extractor, normalization,
+Gemini, or any external service.
+
+```python
+from text_chunking import chunk_text
+
+chunks = chunk_text(normalized_text, document_id, chunk_size=1000, overlap=100)
+for chunk in chunks:
+    print(chunk.document_id, chunk.chunk_index, chunk.text)
+```
+
+Behavior:
+
+- Sizes are counted in Unicode characters, not bytes.
+- Every `TextChunk` carries the supplied `document_id` and a sequential
+  zero-based `chunk_index`.
+- `chunk_size` must be a positive integer. `overlap` must be a non-negative
+  integer smaller than `chunk_size`.
+- Overlap repeats the final characters of one chunk at the start of the next, so
+  adjacent chunks share context.
+- Splits prefer paragraph breaks, then sentence punctuation (including common
+  CJK punctuation), then newlines, then whitespace. A hard character split is
+  used only when no boundary fits.
+- Empty or whitespace-only input returns an empty list. Empty and
+  whitespace-only chunks are never returned.
+- The algorithm is deterministic: identical input and configuration produce
+  identical chunks.
+
+The utility is not yet exposed through an API response. It is ready for a later
+retrieval or embedding step without changing this module.
+
 ### Document uploads
 
 `POST /documents/upload` accepts one authenticated multipart file, validates it
@@ -826,6 +860,7 @@ taskflow-api/
 |-- observability.py            # Request IDs, safe logging, and redaction
 |-- document_extractor.py       # Local TXT/Markdown/PDF text extraction
 |-- text_normalization.py       # Reusable extraction-text normalization
+|-- text_chunking.py            # Deterministic, boundary-aware text chunks
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
@@ -844,6 +879,7 @@ taskflow-api/
 |-- test_packaging.py           # Dockerfile runtime-module and static-UI checks
 |-- test_document_extractor.py  # Offline TXT/Markdown/PDF extraction tests
 |-- test_text_normalization.py  # Offline whitespace/Unicode normalization tests
+|-- test_text_chunking.py       # Offline chunk sizing, overlap, and boundary tests
 |-- test_document_upload.py     # Offline document-upload endpoint tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
@@ -914,6 +950,17 @@ control characters, and fenced Markdown code blocks:
 .\.venv\Scripts\python.exe -m pytest -q test_text_normalization.py
 ```
 
+### Text chunking tests
+
+The chunking tests are pure and offline. They cover empty input, short and
+multi-chunk text, document identifiers, sequential indices, overlap, several
+size/overlap settings, invalid configurations, Unicode, and paragraph/sentence
+boundaries:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_text_chunking.py
+```
+
 ### Document upload tests
 
 The upload tests use an isolated temporary SQLite database and generated file
@@ -934,13 +981,13 @@ The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=document_uploads --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=document_uploads --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 475 tests. Each test creates a fresh SQLite file
+The suite currently contains 503 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
