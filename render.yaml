@@ -1,0 +1,42 @@
+# Render Blueprint for the TaskFlow API.
+#
+# Apply this Blueprint from the repository root. The web service builds the
+# existing taskflow-api/Dockerfile and runs Alembic before each deploy.
+#
+# Both resources use the smallest paid plans because preDeployCommand is only
+# available for paid web services. Change the plans deliberately if needed.
+databases:
+  - name: taskflow-db
+    databaseName: taskflow
+    user: taskflow
+    region: oregon
+    plan: 0.1c-256mb
+    postgresMajorVersion: "17"
+    # Keep the database private. Render services in the same region can still
+    # use the internal connection string supplied through fromDatabase.
+    ipAllowList: []
+
+services:
+  - type: web
+    name: taskflow-api
+    runtime: docker
+    region: oregon
+    plan: 0.5c-512mb
+    rootDir: taskflow-api
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    # Runs after the image build and before the new instance receives traffic.
+    # Only forward migrations are used; this never drops production tables.
+    preDeployCommand: alembic upgrade head
+    envVars:
+      # Render provides the private-network connection string. database.py
+      # selects the installed psycopg 3 driver for this generic URL.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: taskflow-db
+          property: connectionString
+      # Render generates a cryptographically random 256-bit value.
+      - key: TASKFLOW_JWT_SECRET
+        generateValue: true
+    # PORT is supplied by Render (default 10000); the Dockerfile binds to it.
