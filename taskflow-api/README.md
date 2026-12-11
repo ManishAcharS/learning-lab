@@ -428,6 +428,55 @@ Behavior:
 The utility is not yet exposed through an API response. It is ready for a later
 retrieval or embedding step without changing this module.
 
+### Document embeddings
+
+`embedding_service.py` converts `TextChunk` objects into vectors with the
+Google GenAI SDK. It reuses the existing `GEMINI_API_KEY` and the same client
+configuration as `ai_service.py`; the chat model is never read or changed. The
+embedding model is configured separately with `GEMINI_EMBEDDING_MODEL` and
+defaults to `gemini-embedding-001`.
+
+```python
+from embedding_service import EmbeddingService
+
+service = EmbeddingService(api_key=api_key, model="gemini-embedding-001")
+results = await service.embed_chunks(chunks)
+for result in results:
+    print(result.document_id, result.chunk_index, len(result.embedding))
+```
+
+Provider call:
+
+```python
+await client.aio.models.embed_content(
+    model=model,
+    contents=[chunk_text, ...],
+    config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
+)
+```
+
+Behavior:
+
+- Unique, uncached chunk texts are sent in batches of at most 64. Two hundred
+  unique uncached chunks make exactly 4 provider calls; the final partial batch
+  is supported.
+- Every chunk gets exactly one result, in the original order, carrying its
+  `document_id` and `chunk_index`. Incomplete, truncated, non-finite, or
+  inconsistent provider responses raise `EmbeddingResponseError` rather than
+  returning partial or misaligned results.
+- The cache is an in-process `dict` keyed by the SHA-256 hex digest of the exact
+  UTF-8 chunk text. It stores the digest and vector, never the source text.
+  Duplicate text within a request and repeated requests reuse the cached vector.
+  The cache lasts for the service/process lifetime, is not shared between
+  workers or restarts, and has no eviction.
+- HTTP 429 and transient 5xx responses are retried with bounded exponential
+  backoff (default 4 attempts, 0.5 s base, 8 s cap). Permanent client errors are
+  not retried. The SDK's own retries are disabled so this policy is the only
+  one. `sleep` is injectable for tests.
+- Empty input returns an empty list and makes no provider call.
+
+The service is standalone and is not yet exposed through an API endpoint.
+
 ### Document uploads
 
 `POST /documents/upload` accepts one authenticated multipart file, validates it
@@ -861,6 +910,7 @@ taskflow-api/
 |-- document_extractor.py       # Local TXT/Markdown/PDF text extraction
 |-- text_normalization.py       # Reusable extraction-text normalization
 |-- text_chunking.py            # Deterministic, boundary-aware text chunks
+|-- embedding_service.py        # Batched, SHA-256-cached chunk embeddings
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
@@ -880,6 +930,7 @@ taskflow-api/
 |-- test_document_extractor.py  # Offline TXT/Markdown/PDF extraction tests
 |-- test_text_normalization.py  # Offline whitespace/Unicode normalization tests
 |-- test_text_chunking.py       # Offline chunk sizing, overlap, and boundary tests
+|-- test_embedding_service.py   # Offline batching, caching, retry, and response tests
 |-- test_document_upload.py     # Offline document-upload endpoint tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
@@ -961,6 +1012,20 @@ boundaries:
 .\.venv\Scripts\python.exe -m pytest -q test_text_chunking.py
 ```
 
+### Document embedding tests
+
+The embedding tests inject a fake provider client. They make no network calls,
+require no API key, and never incur a paid request. They cover the 64-item
+batching (including the exact four calls for 200 chunks), partial final batches,
+duplicate and repeated-input cache reuse, 429/5xx retries, bounded backoff,
+retry exhaustion, permanent errors, authentication errors, result ordering,
+multi-document associations, empty input, malformed provider responses, and
+configuration validation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_embedding_service.py
+```
+
 ### Document upload tests
 
 The upload tests use an isolated temporary SQLite database and generated file
@@ -981,13 +1046,13 @@ The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=document_uploads --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=embedding_service --cov=document_uploads --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 503 tests. Each test creates a fresh SQLite file
+The suite currently contains 540 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
