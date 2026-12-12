@@ -1,5 +1,6 @@
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from enum import Enum
@@ -8,6 +9,7 @@ from typing import Annotated, Literal
 
 from dotenv import dotenv_values, load_dotenv
 from fastapi import (
+    BackgroundTasks,
     Depends,
     FastAPI,
     File,
@@ -31,11 +33,17 @@ from pydantic import (
     model_validator,
 )
 from slowapi.errors import RateLimitExceeded
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ai_service import AIAnswer, AIService, AIServiceError, get_ai_service
+from app.ai.ingest import (
+    ACTIVE_INGEST_STATUSES,
+    INGEST_STATUS_PENDING,
+    content_hash,
+    run_ingestion_job,
+)
 from database import (
     DATABASE_BACKEND,
     DATABASE_SOURCE,
@@ -52,7 +60,8 @@ from document_uploads import (
     DocumentUploadError,
     process_upload,
 )
-from models import Comment, Task, User
+from embedding_service import EmbeddingService, get_embedding_service
+from models import Comment, Document, Task, User
 from observability import (
     REQUEST_ID_HEADER,
     configure_logging,
@@ -368,6 +377,23 @@ NOT_FOUND_RESPONSE = {
     "content": {
         "application/json": {
             "example": {"detail": "Task not found"},
+        }
+    },
+}
+DOCUMENT_OWNERSHIP_ERROR_DETAIL = "Not authorized to access this document"
+DOCUMENT_NOT_FOUND_RESPONSE = {
+    "description": "No persisted document exists with the requested ID.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "Document not found"},
+        }
+    },
+}
+DOCUMENT_FORBIDDEN_RESPONSE = {
+    "description": "The document exists but belongs to another user.",
+    "content": {
+        "application/json": {
+            "example": {"detail": DOCUMENT_OWNERSHIP_ERROR_DETAIL},
         }
     },
 }
@@ -1692,6 +1718,160 @@ async def ask_ai(
         ) from None
 
 
+class DocumentIngestResponse(BaseModel):
+    """A queued or already-running document ingestion job."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+                "job_id": "8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b",
+                "status": "pending",
+                "error": None,
+            }
+        }
+    )
+
+    document_id: str = Field(
+        description="Persisted document identifier.",
+        examples=["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
+    )
+    job_id: str = Field(
+        description="Unique identifier for this ingestion attempt.",
+        examples=["8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b"],
+    )
+    status: Literal["pending", "processing", "completed", "ingest_failed"] = Field(
+        description=(
+            "Current ingestion state. A new request starts as ``pending``; a "
+            "duplicate request returns the active job's current state."
+        ),
+        examples=["pending"],
+    )
+    error: str | None = Field(
+        default=None,
+        description=(
+            "Safe failure message for ``ingest_failed`` jobs. Never contains "
+            "stack traces, provider messages, or credentials."
+        ),
+    )
+
+
+@app.post(
+    "/documents/{document_id}/ingest",
+    response_model=DocumentIngestResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["Documents"],
+    summary="Queue document ingestion",
+    description=(
+        "Queues the authenticated owner's persisted document for background "
+        "extraction, chunking, embedding, and storage. Returns immediately with "
+        "a unique job identifier and the initial ``pending`` state. Only the "
+        "document's owner may start ingestion. A request made while a job is "
+        "already pending or processing returns that same job instead of "
+        "starting a duplicate; terminal jobs may be retried idempotently. "
+        "Failures are recorded on the document with a safe message."
+    ),
+    response_description=(
+        "The document ID, ingestion job ID, current state, and any safe error."
+    ),
+    responses={
+        401: UNAUTHORIZED_RESPONSE,
+        403: DOCUMENT_FORBIDDEN_RESPONSE,
+        404: DOCUMENT_NOT_FOUND_RESPONSE,
+    },
+)
+async def ingest_document(
+    document_id: str,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    current_user: CurrentUser,
+    embedding_service: Annotated[EmbeddingService, Depends(get_embedding_service)],
+) -> DocumentIngestResponse:
+    """Claim and queue one background ingestion job for an owned document."""
+    document = db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    if document.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=DOCUMENT_OWNERSHIP_ERROR_DETAIL,
+        )
+
+    # A queued or running job is returned as-is. This is the fast path; the
+    # conditional UPDATE below is the authoritative race-safe claim.
+    if (
+        document.ingest_job_id
+        and document.ingest_status in ACTIVE_INGEST_STATUSES
+    ):
+        return _ingest_response(document)
+
+    job_id = uuid.uuid4().hex
+    claimed = db.execute(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.user_id == current_user.id,
+            or_(
+                Document.ingest_job_id.is_(None),
+                Document.ingest_status.notin_(ACTIVE_INGEST_STATUSES),
+            ),
+        )
+        .values(
+            ingest_job_id=job_id,
+            ingest_status=INGEST_STATUS_PENDING,
+            ingest_error=None,
+        )
+    )
+
+    if claimed.rowcount != 1:
+        # Another request claimed the document between the read and the update.
+        db.rollback()
+        current = db.get(Document, document_id)
+        if current is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document not found",
+            )
+        if current.user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=DOCUMENT_OWNERSHIP_ERROR_DETAIL,
+            )
+        if current.ingest_job_id:
+            return _ingest_response(current)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document ingestion is already in progress",
+        )
+
+    commit_changes(db)
+    background_tasks.add_task(
+        run_ingestion_job,
+        document_id=document_id,
+        job_id=job_id,
+        bind=db.get_bind(),
+        embedding_service=embedding_service,
+    )
+    return DocumentIngestResponse(
+        document_id=document_id,
+        job_id=job_id,
+        status=INGEST_STATUS_PENDING,
+    )
+
+
+def _ingest_response(document: Document) -> DocumentIngestResponse:
+    """Build the safe response for an existing document ingestion state."""
+    return DocumentIngestResponse(
+        document_id=document.id,
+        job_id=document.ingest_job_id or "",
+        status=document.ingest_status,
+        error=document.ingest_error,
+    )
+
+
 class DocumentUploadResponse(BaseModel):
     """Metadata plus normalized text for an accepted upload."""
 
@@ -1712,7 +1892,7 @@ class DocumentUploadResponse(BaseModel):
     )
 
     id: str = Field(
-        description="Generated identifier for this upload. Nothing is persisted.",
+        description="Generated identifier for the persisted document.",
         examples=["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
     )
     filename: str = Field(
@@ -1752,7 +1932,7 @@ class DocumentUploadResponse(BaseModel):
     text: str = Field(
         description=(
             "Normalized extracted text. Untrusted content is returned as plain "
-            "JSON only to the authenticated uploader; it is never persisted."
+            "JSON only to the authenticated uploader and stored for ingestion."
         ),
         examples=["# Release notes\n\n- First item\n- Second item"],
     )
@@ -1812,10 +1992,9 @@ UPLOAD_INVALID_CONTENT_RESPONSE = {
         "untrusted: the filename is reduced to a safe display name, never used "
         "as a path, and the extension must agree with the media type and actual "
         "content. The file is read in bounded chunks, validated with the existing "
-        "extraction utility, normalized, and discarded. The normalized text is "
-        "returned to the authenticated uploader but never persisted, so the "
-        "returned identifier is ephemeral. Scanned PDFs require OCR and are "
-        "rejected."
+        "extraction utility, normalized, and persisted with its owner in a "
+        "pending ingestion state. The normalized text is returned to the "
+        "authenticated uploader. Scanned PDFs require OCR and are rejected."
     ),
     response_description=(
         "Safe upload metadata, the extraction outcome, and normalized text. "
@@ -1831,12 +2010,13 @@ UPLOAD_INVALID_CONTENT_RESPONSE = {
 )
 async def upload_document(
     current_user: CurrentUser,
+    db: DbSession,
     file: Annotated[
         UploadFile | None,
         File(description="Document to validate: .txt, .md, or .pdf."),
     ] = None,
 ) -> DocumentUploadResponse:
-    """Validate one document upload without persisting it.
+    """Validate and persist one document upload for later ingestion.
 
     A missing file part returns a clear 400 instead of relying on multipart
     parsing details. Expected validation failures become safe ``{"detail": ...}``
@@ -1857,6 +2037,19 @@ async def upload_document(
         ) from None
     finally:
         await file.close()
+
+    document = Document(
+        id=upload.id,
+        user_id=current_user.id,
+        filename=upload.filename,
+        content_hash=content_hash(upload.text),
+        text=upload.text,
+        ingest_status=INGEST_STATUS_PENDING,
+        ingest_error=None,
+        ingest_job_id=None,
+    )
+    db.add(document)
+    commit_changes(db)
 
     return DocumentUploadResponse(
         id=upload.id,

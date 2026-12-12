@@ -102,7 +102,8 @@ does **not** add columns, change types, or otherwise migrate an existing table.
 
 Alembic is the source of truth for schema changes. The revisions in
 `alembic/versions` cover the baseline users/tasks schema, task soft deletion,
-and the comments table. Apply them locally with:
+the comments table, the pgvector document-ingestion tables, and document
+ownership plus persistent ingestion-job state. Apply them locally with:
 
 ```powershell
 $env:TASKFLOW_DATABASE_URL = "sqlite:///taskflow-migration-test.db"
@@ -170,7 +171,8 @@ valid Bearer JWT.
 | `POST` | `/tasks/{task_id}/comments` | Add a comment to an owned task. The author comes from the JWT. | `201` |
 | `GET` | `/tasks/{task_id}/comments` | List an owned task's comments, newest first, with `limit` and `offset`. | `200` |
 | `POST` | `/ai/ask` | Ask the project assistant a length-limited planning question through the configured LLM provider. | `200` |
-| `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB. Nothing is stored or sent to the AI provider. | `200` |
+| `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
+| `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -477,12 +479,127 @@ Behavior:
 
 The service is standalone and is not yet exposed through an API endpoint.
 
+### Document ingestion and pgvector storage
+
+`app/ai/ingest.py` composes the existing pipeline: extract with
+`document_extractor.py`, normalize with `text_normalization.py`, chunk with
+`text_chunking.py`, embed with `EmbeddingService`, and store the result in
+`documents` / `document_chunks`.
+
+The configured `gemini-embedding-001` model returns **3072-dimensional** vectors
+by default (verified against the official Gemini documentation on 2026-12-12).
+The PostgreSQL column is therefore `vector(3072)`. A different embedding model
+or an `output_dimensionality` override requires a new migration.
+
+```python
+from app.ai.ingest import ingest_document_file
+
+result = await ingest_document_file(
+    session,
+    document_id="report-2026",
+    path="report.pdf",
+    embedding_service=embedding_service,
+)
+session.commit()
+```
+
+Migration `0004_add_document_chunks`:
+
+- runs `CREATE EXTENSION IF NOT EXISTS vector` on PostgreSQL;
+- creates `documents` (`id`, `filename`, `content_hash`, `text`, timestamps);
+- creates `document_chunks` (`id`, `document_id` FK, `chunk_index`, `text`,
+  `embedding`, `created_at`);
+- enforces `UNIQUE (document_id, chunk_index)`;
+- adds an HNSW index on `embedding::halfvec(3072)` with `halfvec_cosine_ops`.
+
+Migration `0005_add_document_ingestion_jobs` adds ownership and durable job
+state to the existing `documents` table:
+
+- `user_id` FK to `users.id` with ownership indexing;
+- `ingest_status` (`pending`, `processing`, `completed`, or `ingest_failed`);
+- `ingest_error` for one safe, short failure message;
+- `ingest_job_id` with a unique index.
+
+No separate job table is introduced. A queued or running job is identified by
+the document row, and terminal rows can be retried idempotently.
+
+The halfvec expression is required because pgvector's HNSW/IVFFlat indexes on
+`vector` cap at 2000 dimensions; `halfvec` supports up to 4000. HNSW is used
+because it needs no training or list tuning and works on a small or growing
+corpus. The downgrade drops the tables and index but intentionally leaves the
+database-level `vector` extension installed.
+
+### Document ingestion API
+
+`POST /documents/{document_id}/ingest` queues the existing chunk/embed/store
+pipeline as a FastAPI background task.
+
+Request:
+
+- Bearer JWT required.
+- The document must exist and be owned by the authenticated user.
+- No request body.
+
+Response: `202 Accepted`
+
+```json
+{
+  "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+  "job_id": "8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b",
+  "status": "pending",
+  "error": null
+}
+```
+
+Job lifecycle, stored on the `documents` row:
+
+1. `pending` - the request atomically claimed the document and queued a job.
+2. `processing` - the background worker started and is chunking/embedding.
+3. `completed` - chunks and embeddings were stored successfully.
+4. `ingest_failed` - the job failed; `error` contains a safe public message.
+
+A second request while a job is `pending` or `processing` returns the same
+`job_id` and current state instead of starting duplicate work. Terminal jobs may
+be retried; the content hash short-circuits unchanged documents, so chunks are
+not duplicated. The unique `(document_id, chunk_index)` constraint and the
+conditional claim update provide a final race-safety layer.
+
+Failures never expose raw exception text. Provider errors map to their existing
+safe public detail, an empty document stores
+`Document contains no usable text.`, database failures store a generic database
+message, and unexpected failures store `Document ingestion failed.` Stack traces,
+credentials, API keys, and provider messages are only logged by type or not at
+all.
+
+The background worker creates a fresh SQLAlchemy session from the request
+engine because FastAPI releases request-scoped dependencies before background
+tasks run. It only updates a row when `ingest_job_id` still matches, so an older
+worker cannot overwrite a newer job's state.
+
+Idempotency:
+
+- The SHA-256 of the normalized text is stored on `documents`.
+- Re-ingesting unchanged content returns `unchanged`, calls no embedding
+  provider, and leaves the existing rows and IDs untouched.
+- Changed content is embedded first, then the document row is updated and all
+  old chunks are replaced inside one savepoint. A database failure rolls the
+  replacement back instead of leaving stale or mixed chunks.
+- Ingestion flushes but does not commit; the caller owns the session
+  transaction.
+- SQLite uses a JSON representation for `embedding`, so local tests do not
+  require PostgreSQL or pgvector. PostgreSQL-specific DDL and the index are
+  exercised by migration tests.
+
+Docker Compose uses `pgvector/pgvector:pg17`, runs `alembic upgrade head` before
+starting the API, and therefore has the extension available on a fresh volume.
+
 ### Document uploads
 
 `POST /documents/upload` accepts one authenticated multipart file, validates it
 with `document_extractor.py`, normalizes the extracted text with
-`text_normalization.py`, and returns that text to the caller. It does not
-persist the document or send it to Gemini.
+`text_normalization.py`, persists it as a `pending` document owned by the
+caller, and returns that text. It does not send content to Gemini; embedding
+starts only when the owner calls `POST /documents/{document_id}/ingest`.
 
 - **Authentication:** a Bearer JWT is required, like the task and AI routes.
 - **Formats:** `.txt` with `text/plain`; `.md` with `text/markdown`,
@@ -902,7 +1019,7 @@ operation, including authentication requirements, response codes, and examples.
 taskflow-api/
 |-- main.py                     # FastAPI app, schemas, ownership-aware CRUD
 |-- database.py                 # Engine, Base, SessionLocal, get_db, init_db
-|-- models.py                   # User/Task/Comment ORM models
+|-- models.py                   # User/Task/Comment/Document ORM models
 |-- deps.py                     # JWT authentication dependency
 |-- security.py                 # JWT and password hashing utilities
 |-- rate_limit.py               # Per-IP login rate limiting
@@ -911,10 +1028,13 @@ taskflow-api/
 |-- text_normalization.py       # Reusable extraction-text normalization
 |-- text_chunking.py            # Deterministic, boundary-aware text chunks
 |-- embedding_service.py        # Batched, SHA-256-cached chunk embeddings
+|-- embedding_config.py         # Shared model name and verified vector width
+|-- vector_type.py              # pgvector on PostgreSQL, JSON on SQLite
+|-- app/ai/ingest.py            # Idempotent pipeline plus background job worker
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
-|-- alembic/versions/           # Baseline, soft-delete, and comments revisions
+|-- alembic/versions/           # Baseline through ownership/ingestion-job revisions
 |-- scripts/smoke_test.py       # Live production smoke test
 |-- Dockerfile                  # Non-root multi-stage production image
 |-- docker-compose.yml          # Local API plus PostgreSQL stack
@@ -931,7 +1051,10 @@ taskflow-api/
 |-- test_text_normalization.py  # Offline whitespace/Unicode normalization tests
 |-- test_text_chunking.py       # Offline chunk sizing, overlap, and boundary tests
 |-- test_embedding_service.py   # Offline batching, caching, retry, and response tests
+|-- test_ingest.py              # Offline idempotency, rollback, and pgvector payload tests
+|-- test_migrations.py          # SQLite/offline-PostgreSQL migration checks
 |-- test_document_upload.py     # Offline document-upload endpoint tests
+|-- test_document_ingestion_api.py # 202/job lifecycle/ownership/failure tests
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
@@ -1026,10 +1149,36 @@ configuration validation:
 .\.venv\Scripts\python.exe -m pytest -q test_embedding_service.py
 ```
 
+### Document ingestion tests
+
+The ingestion tests build a five-page PDF in a temporary directory and use a
+fake provider client returning 3072-dimensional vectors. They verify the chunk
+count, non-null embedding dimensions, unchanged re-ingestion, replacement after
+content changes, rollback after a forced database failure, and dimension
+rejection:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_ingest.py
+```
+
+### Migration tests
+
+SQLite always runs an Alembic upgrade/downgrade cycle, including the ownership
+and ingestion-state columns from `0005`. Offline PostgreSQL SQL is also
+generated and checked for the extension, `vector(3072)` column, and HNSW halfvec
+index. A live PostgreSQL upgrade/downgrade test runs only when
+`TASKFLOW_TEST_POSTGRES_URL` points at a disposable database and pgvector is
+available; otherwise it is skipped:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_migrations.py
+```
+
 ### Document upload tests
 
 The upload tests use an isolated temporary SQLite database and generated file
-bytes. They make no network calls and persist no uploads:
+bytes. They make no network calls; each successful upload is persisted only in
+the temporary test database:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q test_document_upload.py
@@ -1040,19 +1189,36 @@ unsupported, mismatched, oversized, path-traversal, unauthenticated, invalid
 UTF-8, malformed PDF, image-only PDF, and normalization-empty inputs. The
 returned text is checked to be normalized.
 
+### Document ingestion API tests
+
+The endpoint tests use an isolated temporary SQLite database and a fake Gemini
+client returning deterministic 3072-dimensional vectors. FastAPI's TestClient
+runs background tasks deterministically, so each test observes the final stored
+job state without network access:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_document_ingestion_api.py
+```
+
+They cover the `202`/`job_id` contract, completed background ingestion and chunk
+storage, empty-document failure, provider failure with no secret or stack trace
+in the stored error, unauthenticated and unauthorized access, missing documents,
+in-flight duplicate jobs, idempotent sequential re-ingestion, and an
+upload-then-ingest round trip.
+
 ### Coverage
 
 The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=embedding_service --cov=document_uploads --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=embedding_service --cov=document_uploads --cov=vector_type --cov=app.ai.ingest --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 540 tests. Each test creates a fresh SQLite file
+The suite currently contains 560 tests. Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The

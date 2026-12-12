@@ -2,7 +2,9 @@ name: taskflow
 
 services:
   db:
-    image: postgres:17-alpine
+    # The official Postgres image does not include the pgvector extension.
+    # This image tracks PostgreSQL 17 and ships the matching vector extension.
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-taskflow}
       POSTGRES_USER: ${POSTGRES_USER:-taskflow}
@@ -33,11 +35,21 @@ services:
       TASKFLOW_LOG_LEVEL: ${TASKFLOW_LOG_LEVEL:-INFO}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
       # Keep the published local port at 8000; the image defaults to Render's
       # PORT=10000 unless a value is supplied.
       PORT: 8000
     ports:
       - "8000:8000"
+    # Apply forward migrations before serving. Render runs the same command as
+    # a pre-deploy step; Compose needs it here because this local PostgreSQL
+    # volume starts empty.
+    command:
+      - sh
+      - -c
+      - >-
+        alembic upgrade head &&
+        exec uvicorn main:app --host 0.0.0.0 --port "$${PORT:-8000}"
     depends_on:
       db:
         condition: service_healthy

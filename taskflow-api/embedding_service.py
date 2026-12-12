@@ -49,6 +49,7 @@ from typing import Any
 import httpx2
 from google.genai import Client, errors, types
 
+from embedding_config import DEFAULT_EMBEDDING_MODEL
 from observability import get_logger
 from text_chunking import TextChunk
 
@@ -57,7 +58,6 @@ logger = get_logger()
 # Same credential variable used by ai_service. No additional API key is added.
 GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
 EMBEDDING_MODEL_ENV_VAR = "GEMINI_EMBEDDING_MODEL"
-DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
 
 DEFAULT_BATCH_SIZE = 64
 MAX_BATCH_SIZE = 64
