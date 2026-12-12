@@ -1266,13 +1266,91 @@
         ]
       }
     },
+    "/documents/{document_id}/ingest": {
+      "post": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Queue document ingestion",
+        "description": "Queues the authenticated owner's persisted document for background extraction, chunking, embedding, and storage. Returns immediately with a unique job identifier and the initial ``pending`` state. Only the document's owner may start ingestion. A request made while a job is already pending or processing returns that same job instead of starting a duplicate; terminal jobs may be retried idempotently. Failures are recorded on the document with a safe message.",
+        "operationId": "ingest_document_documents__document_id__ingest_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The document ID, ingestion job ID, current state, and any safe error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentIngestResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The document exists but belongs to another user.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Not authorized to access this document"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No persisted document exists with the requested ID.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Document not found"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/documents/upload": {
       "post": {
         "tags": [
           "Documents"
         ],
         "summary": "Upload and validate a document",
-        "description": "Accepts one authenticated multipart upload with an extension of `.txt`, `.md`, or `.pdf`. Filenames and declared media types are untrusted: the filename is reduced to a safe display name, never used as a path, and the extension must agree with the media type and actual content. The file is read in bounded chunks, validated with the existing extraction utility, normalized, and discarded. The normalized text is returned to the authenticated uploader but never persisted, so the returned identifier is ephemeral. Scanned PDFs require OCR and are rejected.",
+        "description": "Accepts one authenticated multipart upload with an extension of `.txt`, `.md`, or `.pdf`. Filenames and declared media types are untrusted: the filename is reduced to a safe display name, never used as a path, and the extension must agree with the media type and actual content. The file is read in bounded chunks, validated with the existing extraction utility, normalized, and persisted with its owner in a pending ingestion state. The normalized text is returned to the authenticated uploader. Scanned PDFs require OCR and are rejected.",
         "operationId": "upload_document_documents_upload_post",
         "requestBody": {
           "content": {
@@ -1576,12 +1654,71 @@
           "task_id": 42
         }
       },
+      "DocumentIngestResponse": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "title": "Document Id",
+            "description": "Persisted document identifier.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id",
+            "description": "Unique identifier for this ingestion attempt.",
+            "examples": [
+              "8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "processing",
+              "completed",
+              "ingest_failed"
+            ],
+            "title": "Status",
+            "description": "Current ingestion state. A new request starts as ``pending``; a duplicate request returns the active job's current state.",
+            "examples": [
+              "pending"
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Safe failure message for ``ingest_failed`` jobs. Never contains stack traces, provider messages, or credentials."
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "job_id",
+          "status"
+        ],
+        "title": "DocumentIngestResponse",
+        "description": "A queued or already-running document ingestion job.",
+        "example": {
+          "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+          "job_id": "8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b",
+          "status": "pending"
+        }
+      },
       "DocumentUploadResponse": {
         "properties": {
           "id": {
             "type": "string",
             "title": "Id",
-            "description": "Generated identifier for this upload. Nothing is persisted.",
+            "description": "Generated identifier for the persisted document.",
             "examples": [
               "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
             ]
@@ -1664,7 +1801,7 @@
           "text": {
             "type": "string",
             "title": "Text",
-            "description": "Normalized extracted text. Untrusted content is returned as plain JSON only to the authenticated uploader; it is never persisted.",
+            "description": "Normalized extracted text. Untrusted content is returned as plain JSON only to the authenticated uploader and stored for ingestion.",
             "examples": [
               "# Release notes\n\n- First item\n- Second item"
             ]
@@ -1692,6 +1829,19 @@
           "text": "# Release notes\n\n- First item\n- Second item",
           "warnings": []
         }
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
       },
       "HealthResponse": {
         "properties": {
@@ -2109,6 +2259,46 @@
           "password"
         ],
         "title": "UserRegister"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
       }
     },
     "securitySchemes": {

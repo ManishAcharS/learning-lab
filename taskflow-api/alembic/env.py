@@ -12,12 +12,14 @@ from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 from database import DATABASE_URL, Base, normalize_database_url
-from models import Comment, Task, User  # noqa: F401  (register tables on Base.metadata)
+from models import Comment, Document, DocumentChunk, Task, User  # noqa: F401  (register tables on Base.metadata)
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Do not disable application loggers when migrations run in-process (for
+    # example, inside a test or a deployment command in the same interpreter).
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # ``TASKFLOW_DATABASE_URL`` is only for migration tooling and tests. The
 # application itself continues to use ``database.DATABASE_URL``. Normalize both
