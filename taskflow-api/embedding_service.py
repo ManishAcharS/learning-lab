@@ -67,8 +67,10 @@ DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_RETRY_BASE_DELAY = 0.5
 DEFAULT_RETRY_MAX_DELAY = 8.0
 
-# Document chunks are embedded for storage/retrieval, not as search queries.
+# Document chunks are stored with the document task type; search questions use
+# the query task type so the provider optimizes each side of the comparison.
 EMBEDDING_TASK_TYPE = "RETRIEVAL_DOCUMENT"
+EMBEDDING_QUERY_TASK_TYPE = "RETRIEVAL_QUERY"
 
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -286,6 +288,23 @@ class EmbeddingService:
 
         return self._build_results(prepared)
 
+    async def embed_query(self, text: str) -> tuple[float, ...]:
+        """Embed one search question with the provider's query task type.
+
+        The question is not cached: a single query runs once per request, and
+        keeping query vectors out of the chunk cache avoids mixing the
+        ``RETRIEVAL_QUERY`` and ``RETRIEVAL_DOCUMENT`` task types. The caller is
+        responsible for checking the vector width against the stored schema.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise InvalidEmbeddingInput("query text must be a non-blank string")
+
+        vectors = await self._embed_batch(
+            [text],
+            task_type=EMBEDDING_QUERY_TASK_TYPE,
+        )
+        return vectors[0]
+
     def _prepare(
         self, chunks: Iterable[TextChunk]
     ) -> list[tuple[TextChunk, str, str]]:
@@ -309,7 +328,12 @@ class EmbeddingService:
             prepared.append((chunk, _text_digest(chunk.text), chunk.text))
         return prepared
 
-    async def _embed_batch(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+    async def _embed_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        task_type: str = EMBEDDING_TASK_TYPE,
+    ) -> list[tuple[float, ...]]:
         """Embed one batch with bounded retries and response validation."""
         client = self._get_client()
         attempts = 0
@@ -321,7 +345,7 @@ class EmbeddingService:
                     model=self._model,
                     contents=list(texts),
                     config=types.EmbedContentConfig(
-                        task_type=EMBEDDING_TASK_TYPE,
+                        task_type=task_type,
                     ),
                 )
             except Exception as exc:  # noqa: BLE001 - mapped to safe domain errors

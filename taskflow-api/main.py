@@ -44,6 +44,7 @@ from app.ai.ingest import (
     content_hash,
     run_ingestion_job,
 )
+from app.api.search import router as search_router
 from database import (
     DATABASE_BACKEND,
     DATABASE_SOURCE,
@@ -174,6 +175,14 @@ app = FastAPI(
                 "provider. Prompts and answers are never logged."
             ),
         },
+        {
+            "name": "Search",
+            "description": (
+                "Authenticated pgvector similarity search over document chunks. "
+                "Ownership is enforced inside the SQL query; client-supplied "
+                "document IDs are a filter only."
+            ),
+        },
     ],
     lifespan=lifespan,
 )
@@ -182,6 +191,10 @@ app = FastAPI(
 # handler for RateLimitExceeded. Only decorated routes consume the limit.
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+# Similarity search lives in its own router but shares the application's
+# authentication dependency, request validation handler, and error conventions.
+app.include_router(search_router)
 
 logger = get_logger()
 

@@ -6,6 +6,79 @@
     "version": "0.2.0"
   },
   "paths": {
+    "/search": {
+      "post": {
+        "tags": [
+          "Search"
+        ],
+        "summary": "Search owned document chunks by similarity",
+        "description": "Embeds the authenticated caller's question with the existing embedding service and ranks stored chunks with pgvector cosine distance. Only chunks belonging to documents owned by the authenticated user are eligible; the ownership filter runs inside the SQL query before ordering and limiting, and client-supplied document IDs are a filter only, never proof of ownership. Results carry chunk text, similarity (``1 - cosine distance``), source document ID, and chunk index.",
+        "operationId": "search_documents_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The trimmed question and its owned chunks, most similar first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired, or invalid Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The question, document IDs, or k failed validation."
+          },
+          "500": {
+            "description": "The question embedding does not match the stored vector width."
+          },
+          "502": {
+            "description": "The existing embedding service could not embed the question.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Embedding service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The configured database is not PostgreSQL with pgvector. Similarity search does not run on SQLite.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Similarity search requires PostgreSQL with pgvector"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1892,6 +1965,141 @@
           "status": "healthy"
         }
       },
+      "SearchRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "description": "Search question, 1-2000 characters after trimming. It is embedded as a query and never used as SQL or application instructions.",
+            "examples": [
+              "When is the TaskFlow launch?"
+            ]
+          },
+          "document_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Document Ids",
+            "description": "Optional document IDs to restrict the search. They are not proof of ownership: another user's ID is filtered out by the SQL query. An empty list returns no results.",
+            "examples": [
+              [
+                "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+              ]
+            ]
+          },
+          "k": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "K",
+            "description": "Maximum number of chunks to return, ordered best first.",
+            "default": 5,
+            "examples": [
+              5
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "SearchRequest",
+        "description": "Untrusted search input; ownership is never accepted from the body.",
+        "example": {
+          "document_ids": [
+            "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+          ],
+          "k": 5,
+          "question": "When is the TaskFlow launch?"
+        }
+      },
+      "SearchResponse": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "description": "Question after trimming, echoed back for correlation.",
+            "examples": [
+              "When is the TaskFlow launch?"
+            ]
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "type": "array",
+            "title": "Results",
+            "description": "Owned chunks ordered by descending cosine similarity."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "SearchResponse",
+        "description": "The trimmed question and its ranked, owned chunks.",
+        "example": {
+          "question": "When is the TaskFlow launch?",
+          "results": [
+            {
+              "chunk_index": 0,
+              "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+              "similarity": 0.93,
+              "text": "The TaskFlow launch is on December 20."
+            }
+          ]
+        }
+      },
+      "SearchResult": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Stored chunk text. Returned only to the authenticated owner.",
+            "examples": [
+              "The TaskFlow launch is on December 20."
+            ]
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity",
+            "description": "Cosine similarity (``1 - cosine distance``). Higher is more relevant; results are returned in descending order.",
+            "examples": [
+              0.93
+            ]
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id",
+            "description": "Source document ID that passed the SQL ownership filter.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "chunk_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chunk Index",
+            "description": "Zero-based position of the chunk in its source document.",
+            "examples": [
+              0
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "similarity",
+          "document_id",
+          "chunk_index"
+        ],
+        "title": "SearchResult",
+        "description": "One ranked chunk with its source identity and similarity score."
+      },
       "TaskCreate": {
         "properties": {
           "title": {
@@ -2333,6 +2541,10 @@
     {
       "name": "AI",
       "description": "Authenticated project-planning advice from the external LLM provider. Prompts and answers are never logged."
+    },
+    {
+      "name": "Search",
+      "description": "Authenticated pgvector similarity search over document chunks. Ownership is enforced inside the SQL query; client-supplied document IDs are a filter only."
     }
   ]
 }

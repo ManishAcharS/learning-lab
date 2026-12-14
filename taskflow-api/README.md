@@ -173,6 +173,7 @@ valid Bearer JWT.
 | `POST` | `/ai/ask` | Ask the project assistant a length-limited planning question through the configured LLM provider. | `200` |
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
+| `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -589,6 +590,56 @@ Idempotency:
 - SQLite uses a JSON representation for `embedding`, so local tests do not
   require PostgreSQL or pgvector. PostgreSQL-specific DDL and the index are
   exercised by migration tests.
+
+### Similarity search API
+
+`POST /search` embeds one question with the existing `EmbeddingService` using
+the `RETRIEVAL_QUERY` task type, then ranks stored chunks with pgvector's cosine
+distance operator (`<=>`). It requires a Bearer JWT and a PostgreSQL database
+with the `vector` extension; SQLite returns `503` because it cannot execute
+pgvector operators. This endpoint retrieves chunks only. It does not generate a
+RAG answer.
+
+Request:
+
+```json
+{
+  "question": "When is the TaskFlow launch?",
+  "document_ids": ["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
+  "k": 5
+}
+```
+
+`question` is trimmed and limited to 2,000 characters. `k` defaults to `5` and
+must be positive. An empty `document_ids` list returns `200` with no results and
+makes no embedding call.
+
+Response: `200 OK`
+
+```json
+{
+  "question": "When is the TaskFlow launch?",
+  "results": [
+    {
+      "text": "The TaskFlow launch is on December 20.",
+      "similarity": 0.93,
+      "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+      "chunk_index": 0
+    }
+  ]
+}
+```
+
+Ownership is not inferred from `document_ids` or from any request-body
+`user_id`. The identity comes only from the verified JWT, and the retrieval SQL
+joins `document_chunks` to `documents` and filters `documents.user_id` before
+ordering and limiting. Another user's document ID is therefore only an
+ineffective filter; it never returns their chunks.
+
+`<=>` returns cosine **distance** (`1 - cosine similarity`). The API returns
+`1 - distance` as `similarity`, so the most relevant chunk has the highest score
+and results are ordered best first. Ties are broken by document ID and chunk
+index for deterministic output.
 
 Docker Compose uses `pgvector/pgvector:pg17`, runs `alembic upgrade head` before
 starting the API, and therefore has the extension available on a fresh volume.
@@ -1031,6 +1082,8 @@ taskflow-api/
 |-- embedding_config.py         # Shared model name and verified vector width
 |-- vector_type.py              # pgvector on PostgreSQL, JSON on SQLite
 |-- app/ai/ingest.py            # Idempotent pipeline plus background job worker
+|-- app/ai/retrieval.py         # pgvector cosine search with SQL ownership filter
+|-- app/api/search.py           # Authenticated POST /search router
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
 |-- static/                      # Browser UI served at / and /static
 |-- alembic.ini                 # Alembic configuration
@@ -1055,6 +1108,9 @@ taskflow-api/
 |-- test_migrations.py          # SQLite/offline-PostgreSQL migration checks
 |-- test_document_upload.py     # Offline document-upload endpoint tests
 |-- test_document_ingestion_api.py # 202/job lifecycle/ownership/failure tests
+|-- test_retrieval.py           # Offline retrieval validation and SQL-shape tests
+|-- test_retrieval_postgres.py  # Real pgvector ranking/ownership integration tests
+|-- test_search_api.py          # Auth, validation, and safe /search error mapping
 |-- test_ui.py                  # UI route, static assets, and browser API flow
 |-- database_practice.py        # Standalone sqlite3 practice script (unchanged)
 |-- requirements.txt            # Pinned runtime dependencies
@@ -1206,13 +1262,38 @@ in the stored error, unauthenticated and unauthorized access, missing documents,
 in-flight duplicate jobs, idempotent sequential re-ingestion, and an
 upload-then-ingest round trip.
 
+### Similarity search tests
+
+The offline tests never call a real embedding provider and never pretend SQLite
+supports pgvector. They cover question/`k`/user/document-ID validation, the empty
+document-ID short circuit, the explicit non-PostgreSQL rejection, dimension
+mismatch and provider failure, the exact SQL ownership/ordering/limit strategy,
+result mapping, `POST /search` authentication and validation, token-derived
+ownership, and safe error mapping. A successful API response is tested with the
+retrieval call stubbed, not with fake SQLite vectors:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_retrieval.py test_search_api.py test_embedding_service.py
+```
+
+Real ranking, score calculation, ownership isolation, and cross-user filtering
+run only when `TASKFLOW_TEST_POSTGRES_URL` points at a disposable PostgreSQL
+database with pgvector available. They create an isolated schema, real
+`vector(3072)` rows, and a mocked question-embedding client:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q test_retrieval_postgres.py
+```
+
+Without that URL the integration module is skipped.
+
 ### Coverage
 
 The coverage command measures the running API modules and excludes standalone
 practice/migration scripts:
 
 ```powershell
-python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=embedding_service --cov=document_uploads --cov=vector_type --cov=app.ai.ingest --cov-report=term-missing
+python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=deps --cov=rate_limit --cov=observability --cov=ai_service --cov=document_extractor --cov=text_normalization --cov=text_chunking --cov=embedding_service --cov=document_uploads --cov=vector_type --cov=app.ai.ingest --cov=app.ai.retrieval --cov=app.api.search --cov-report=term-missing
 ```
 
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.

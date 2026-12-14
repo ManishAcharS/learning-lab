@@ -296,6 +296,31 @@ def test_empty_input_returns_empty_and_makes_no_calls():
     assert models.calls == []
 
 
+def test_embed_query_uses_query_task_type_and_returns_one_vector():
+    models = FakeModels()
+    service = make_service(models)
+
+    vector = asyncio.run(service.embed_query("when is launch?"))
+
+    assert len(models.calls) == 1
+    assert models.calls[0]["contents"] == ["when is launch?"]
+    assert models.calls[0]["config"].task_type == "RETRIEVAL_QUERY"
+    assert vector == vector_for("when is launch?")
+    # Query vectors are deliberately not mixed into the chunk cache.
+    assert service.cache_size == 0
+
+
+@pytest.mark.parametrize("question", ["", "   ", "\n\t "])
+def test_embed_query_rejects_blank_questions(question):
+    models = FakeModels()
+    service = make_service(models)
+
+    with pytest.raises(InvalidEmbeddingInput):
+        asyncio.run(service.embed_query(question))
+
+    assert models.calls == []
+
+
 def test_chunks_from_multiple_documents_keep_their_associations():
     models = FakeModels()
     service = make_service(models)
