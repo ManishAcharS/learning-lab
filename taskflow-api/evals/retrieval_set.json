@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "description": "Twenty question-to-chunk examples grounded in real TaskFlow repository documents. Chunk indices are computed with the production normalizer and default chunker (1000 characters, 100 overlap). The SHA-256 digest is the stable identifier for the expected chunk text.",
+  "chunking": {
+    "chunk_size": 1000,
+    "overlap": 100
+  },
+  "documents": [
+    {
+      "document_id": "eval-readme",
+      "source_path": "README.md",
+      "filename": "README.md"
+    },
+    {
+      "document_id": "eval-changelog",
+      "source_path": "CHANGELOG.md",
+      "filename": "CHANGELOG.md"
+    },
+    {
+      "document_id": "eval-request-trace",
+      "source_path": "docs/request-trace.md",
+      "filename": "request-trace.md"
+    },
+    {
+      "document_id": "eval-learning-log-2026-12-13",
+      "source_path": "docs/learning-log/2026-12-13.md",
+      "filename": "2026-12-13.md"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q01",
+      "question": "Which HTTP header carries TaskFlow's request correlation ID?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 1,
+      "expected_chunk_sha256": "9ac6eff0f532a416d4c4027a012a2d3aa6b43181bf2a93539f00f90d8467d091"
+    },
+    {
+      "id": "q02",
+      "question": "What SQL statement does the health endpoint run to check the database?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 12,
+      "expected_chunk_sha256": "9a2dd0c8e001ae18942526a7889f915c503cabfcbf768df99405013c0202499a"
+    },
+    {
+      "id": "q03",
+      "question": "How many login requests per minute per IP does TaskFlow allow?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 12,
+      "expected_chunk_sha256": "9a2dd0c8e001ae18942526a7889f915c503cabfcbf768df99405013c0202499a"
+    },
+    {
+      "id": "q04",
+      "question": "Which column does TaskFlow set when a task is soft-deleted?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 13,
+      "expected_chunk_sha256": "8a81fadf034bad509ba073ee9c9be7d0a512fd0e34299ba54e0a296e488aaa34"
+    },
+    {
+      "id": "q05",
+      "question": "What is TaskFlow's maximum upload size in bytes?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 16,
+      "expected_chunk_sha256": "e2b46a4b26f5a56829a7fd66942af3d20f093882aefdaa690d5b5f6c2f0e6fe1"
+    },
+    {
+      "id": "q06",
+      "question": "Which Gemini model does TaskFlow use for document embeddings by default?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 32,
+      "expected_chunk_sha256": "6ef93d4e0d801d881dcbf59ed40ea73a9f0810584aadc041ab2ef10b9fca3242"
+    },
+    {
+      "id": "q07",
+      "question": "How many dimensions do the default document embeddings have?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 36,
+      "expected_chunk_sha256": "199873e91ea3f522056bbf5bfde5d7d37ec2752abdf1c0a27645a7bfda641352"
+    },
+    {
+      "id": "q08",
+      "question": "What pgvector index does migration 0004 create for the 3072-dimensional embeddings?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 37,
+      "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+    },
+    {
+      "id": "q09",
+      "question": "Which ingestion states can be stored on a document row?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 37,
+      "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+    },
+    {
+      "id": "q10",
+      "question": "Does TaskFlow use a separate database table for ingestion jobs?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 37,
+      "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+    },
+    {
+      "id": "q11",
+      "question": "Why does the pgvector index use halfvec instead of the plain vector type?",
+      "expected_document_id": "eval-readme",
+      "expected_chunk_index": 38,
+      "expected_chunk_sha256": "488b3f385e8f0ab58ccac6a673975861ce55a1af74640fc2f1013fcb01e685e0"
+    },
+    {
+      "id": "q12",
+      "question": "What happens to an unsafe caller-supplied X-Request-ID?",
+      "expected_document_id": "eval-changelog",
+      "expected_chunk_index": 1,
+      "expected_chunk_sha256": "4bd39cf41bb565ca76d620961527a27e419fc31848e3ff1e779ad79a1a570507"
+    },
+    {
+      "id": "q13",
+      "question": "Which password hashing algorithm does TaskFlow use?",
+      "expected_document_id": "eval-changelog",
+      "expected_chunk_index": 16,
+      "expected_chunk_sha256": "4b8175fbe3dbd2289440e552e1049f4349623cb904d01cacce31d04549d6e7e2"
+    },
+    {
+      "id": "q14",
+      "question": "What happens when TASKFLOW_JWT_SECRET is not configured?",
+      "expected_document_id": "eval-changelog",
+      "expected_chunk_index": 16,
+      "expected_chunk_sha256": "4b8175fbe3dbd2289440e552e1049f4349623cb904d01cacce31d04549d6e7e2"
+    },
+    {
+      "id": "q15",
+      "question": "Which endpoints perform task soft deletion and restore?",
+      "expected_document_id": "eval-changelog",
+      "expected_chunk_index": 14,
+      "expected_chunk_sha256": "d3faf9f4bce1c43bbd92db9ef8a4e94054b8c81d8ee020177d5d472a36ea6d9c"
+    },
+    {
+      "id": "q16",
+      "question": "Which FastAPI dependency resolves the authenticated current user?",
+      "expected_document_id": "eval-request-trace",
+      "expected_chunk_index": 3,
+      "expected_chunk_sha256": "367d9b4fcb67037a705c7e9578d8e58a5fd78defa299fa3d578332bd66750f3d"
+    },
+    {
+      "id": "q17",
+      "question": "Which JWT claims are required when TaskFlow decodes an access token?",
+      "expected_document_id": "eval-request-trace",
+      "expected_chunk_index": 3,
+      "expected_chunk_sha256": "367d9b4fcb67037a705c7e9578d8e58a5fd78defa299fa3d578332bd66750f3d"
+    },
+    {
+      "id": "q18",
+      "question": "What is the maximum length of an AI prompt?",
+      "expected_document_id": "eval-request-trace",
+      "expected_chunk_index": 5,
+      "expected_chunk_sha256": "dd8fd85c5b2aa5a536fd19bf4699954539cc1546b86c33f837aec3dc13526841"
+    },
+    {
+      "id": "q19",
+      "question": "What content hash is used to detect unchanged documents during ingestion?",
+      "expected_document_id": "eval-learning-log-2026-12-13",
+      "expected_chunk_index": 9,
+      "expected_chunk_sha256": "c127c6d02b14b2170357d3ada521014f1bde1701d239aaf88c28b331b3aa5daf"
+    },
+    {
+      "id": "q20",
+      "question": "Why did in-process Alembic migrations stop request logs from appearing?",
+      "expected_document_id": "eval-learning-log-2026-12-13",
+      "expected_chunk_index": 13,
+      "expected_chunk_sha256": "ee22d29f4662220679e40b9fd09b2e9134cb04295122731083f0cc7df7edcea6"
+    }
+  ]
+}
