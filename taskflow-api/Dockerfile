@@ -49,6 +49,7 @@ COPY --chown=taskflow:taskflow \
     text_normalization.py text_chunking.py embedding_service.py \
     embedding_config.py vector_type.py ./
 COPY --chown=taskflow:taskflow app ./app
+COPY --chown=taskflow:taskflow prompts ./prompts
 COPY --chown=taskflow:taskflow static ./static
 COPY --chown=taskflow:taskflow alembic ./alembic
 COPY --chown=taskflow:taskflow alembic.ini ./

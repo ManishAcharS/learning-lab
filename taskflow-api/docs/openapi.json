@@ -79,6 +79,99 @@
         ]
       }
     },
+    "/search/answer": {
+      "post": {
+        "tags": [
+          "Search"
+        ],
+        "summary": "Answer a question from owned document chunks",
+        "description": "Retrieves owned chunks through the same ownership-filtered similarity search as POST /search, builds the versioned grounded-answer prompt (answer_v1) with the chunks that fit the context budget, and asks the existing AI provider to answer only from those numbered chunks. Citations like [1] refer to ``sources[0]``. The response metadata includes only the prompt version; the internal prompt and provider configuration are never returned.",
+        "operationId": "answer_documents_search_answer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The grounded answer, its real source references, the retrieved chunks used as context, and safe metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroundedAnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, expired, or invalid Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The question, document IDs, or k failed validation."
+          },
+          "429": {
+            "description": "Provider failure mapped to a safe HTTP error.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The question embedding or grounded prompt could not be built."
+          },
+          "502": {
+            "description": "Provider failure mapped to a safe HTTP error.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The configured database is not PostgreSQL with pgvector. Similarity search does not run on SQLite.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Similarity search requires PostgreSQL with pgvector"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider failure mapped to a safe HTTP error.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1541,6 +1634,70 @@
           "uncertainty": "Assumes the release window and owners are unchanged."
         }
       },
+      "AnswerMetadata": {
+        "properties": {
+          "prompt_version": {
+            "type": "string",
+            "title": "Prompt Version",
+            "description": "Versioned grounded-answer prompt identifier.",
+            "examples": [
+              "answer_v1"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_version"
+        ],
+        "title": "AnswerMetadata",
+        "description": "Non-sensitive generation metadata."
+      },
+      "AnswerSource": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Chunk text supplied to the model as untrusted context.",
+            "examples": [
+              "The TaskFlow launch is on December 20."
+            ]
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity",
+            "description": "Cosine similarity (``1 - cosine distance``).",
+            "examples": [
+              0.93
+            ]
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id",
+            "description": "Source document ID that passed the SQL ownership filter.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "chunk_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chunk Index",
+            "description": "Zero-based position of the chunk in its source document.",
+            "examples": [
+              0
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "similarity",
+          "document_id",
+          "chunk_index"
+        ],
+        "title": "AnswerSource",
+        "description": "One retrieved chunk that was numbered in the grounded prompt."
+      },
       "AskRequest": {
         "properties": {
           "prompt": {
@@ -1901,6 +2058,76 @@
           "status": "uploaded",
           "text": "# Release notes\n\n- First item\n- Second item",
           "warnings": []
+        }
+      },
+      "GroundedAnswerResponse": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "description": "Question after trimming, echoed back for correlation.",
+            "examples": [
+              "When is the TaskFlow launch?"
+            ]
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer",
+            "description": "Grounded Markdown answer. Citations like [1] refer to ``sources[0]``; when the answer is absent the model replies exactly 'I don't know based on the documents'."
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Refs",
+            "description": "Real chunk references cited by the answer; empty on refusal."
+          },
+          "uncertainty": {
+            "type": "string",
+            "title": "Uncertainty",
+            "description": "Short uncertainty note, or an empty string.",
+            "default": ""
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "Retrieved chunks numbered in the grounded prompt, in citation order; [n] refers to ``sources[n - 1]``."
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/AnswerMetadata",
+            "description": "Safe generation metadata; internal prompts are never exposed."
+          }
+        },
+        "type": "object",
+        "required": [
+          "question",
+          "answer",
+          "metadata"
+        ],
+        "title": "GroundedAnswerResponse",
+        "description": "A grounded answer and the retrieved chunks that supported it.",
+        "example": {
+          "answer": "The TaskFlow launch is on December 20. [1]",
+          "metadata": {
+            "prompt_version": "answer_v1"
+          },
+          "question": "When is the TaskFlow launch?",
+          "source_refs": [
+            "[1] 4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c#0"
+          ],
+          "sources": [
+            {
+              "chunk_index": 0,
+              "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+              "similarity": 0.93,
+              "text": "The TaskFlow launch is on December 20."
+            }
+          ],
+          "uncertainty": ""
         }
       },
       "HTTPValidationError": {

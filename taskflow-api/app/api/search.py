@@ -16,6 +16,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ai_service import AIService, AIServiceError, get_ai_service
+from app.ai.prompting import InvalidPromptInput, PromptTemplateError
 from app.ai.retrieval import (
     InvalidRetrievalInput,
     RetrievalError,
@@ -137,6 +139,91 @@ class SearchResponse(BaseModel):
     )
 
 
+class AnswerSource(BaseModel):
+    """One retrieved chunk that was numbered in the grounded prompt."""
+
+    text: str = Field(
+        description="Chunk text supplied to the model as untrusted context.",
+        examples=["The TaskFlow launch is on December 20."],
+    )
+    similarity: float = Field(
+        description="Cosine similarity (``1 - cosine distance``).",
+        examples=[0.93],
+    )
+    document_id: str = Field(
+        description="Source document ID that passed the SQL ownership filter.",
+        examples=["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
+    )
+    chunk_index: int = Field(
+        ge=0,
+        description="Zero-based position of the chunk in its source document.",
+        examples=[0],
+    )
+
+
+class AnswerMetadata(BaseModel):
+    """Non-sensitive generation metadata."""
+
+    prompt_version: str = Field(
+        description="Versioned grounded-answer prompt identifier.",
+        examples=["answer_v1"],
+    )
+
+
+class GroundedAnswerResponse(BaseModel):
+    """A grounded answer and the retrieved chunks that supported it."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "question": "When is the TaskFlow launch?",
+                "answer": "The TaskFlow launch is on December 20. [1]",
+                "source_refs": ["[1] 4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c#0"],
+                "uncertainty": "",
+                "sources": [
+                    {
+                        "text": "The TaskFlow launch is on December 20.",
+                        "similarity": 0.93,
+                        "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+                        "chunk_index": 0,
+                    }
+                ],
+                "metadata": {"prompt_version": "answer_v1"},
+            }
+        }
+    )
+
+    question: str = Field(
+        description="Question after trimming, echoed back for correlation.",
+        examples=["When is the TaskFlow launch?"],
+    )
+    answer: str = Field(
+        description=(
+            "Grounded Markdown answer. Citations like [1] refer to "
+            "``sources[0]``; when the answer is absent the model replies "
+            "exactly 'I don't know based on the documents'."
+        )
+    )
+    source_refs: list[str] = Field(
+        description="Real chunk references cited by the answer; empty on refusal.",
+        default_factory=list,
+    )
+    uncertainty: str = Field(
+        description="Short uncertainty note, or an empty string.",
+        default="",
+    )
+    sources: list[AnswerSource] = Field(
+        description=(
+            "Retrieved chunks numbered in the grounded prompt, in citation "
+            "order; [n] refers to ``sources[n - 1]``."
+        ),
+        default_factory=list,
+    )
+    metadata: AnswerMetadata = Field(
+        description="Safe generation metadata; internal prompts are never exposed."
+    )
+
+
 SEARCH_UNAUTHORIZED_RESPONSE = {
     "description": "Missing, malformed, expired, or invalid Bearer token.",
     "content": {
@@ -239,4 +326,112 @@ async def search_documents(
             )
             for chunk in chunks
         ],
+    )
+
+
+ANSWER_METADATA_RESPONSE = {
+    "description": "Provider failure mapped to a safe HTTP error.",
+    "content": {
+        "application/json": {
+            "example": {"detail": "AI service unavailable"},
+        }
+    },
+}
+
+
+@router.post(
+    "/search/answer",
+    response_model=GroundedAnswerResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Search"],
+    summary="Answer a question from owned document chunks",
+    description=(
+        "Retrieves owned chunks through the same ownership-filtered similarity "
+        "search as POST /search, builds the versioned grounded-answer prompt "
+        "(answer_v1) with the chunks that fit the context budget, and asks the "
+        "existing AI provider to answer only from those numbered chunks. "
+        "Citations like [1] refer to ``sources[0]``. The response metadata "
+        "includes only the prompt version; the internal prompt and provider "
+        "configuration are never returned."
+    ),
+    response_description=(
+        "The grounded answer, its real source references, the retrieved chunks "
+        "used as context, and safe metadata."
+    ),
+    responses={
+        401: SEARCH_UNAUTHORIZED_RESPONSE,
+        422: SEARCH_VALIDATION_RESPONSE,
+        429: ANSWER_METADATA_RESPONSE,
+        500: {
+            "description": (
+                "The question embedding or grounded prompt could not be built."
+            )
+        },
+        502: ANSWER_METADATA_RESPONSE,
+        503: SEARCH_BACKEND_UNAVAILABLE_RESPONSE,
+        504: ANSWER_METADATA_RESPONSE,
+    },
+)
+async def answer_documents(
+    payload: SearchRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+    embedding_service: Annotated[EmbeddingService, Depends(get_embedding_service)],
+    ai_service: Annotated[AIService, Depends(get_ai_service)],
+) -> GroundedAnswerResponse:
+    """Retrieve owned chunks and answer strictly from that context."""
+    try:
+        chunks = await retrieve(
+            payload.question,
+            payload.document_ids,
+            k=payload.k,
+            user_id=current_user.id,
+            db=db,
+            embedding_service=embedding_service,
+        )
+    except InvalidRetrievalInput as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+    except (EmbeddingServiceError, RetrievalError) as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.public_detail,
+        ) from None
+
+    try:
+        grounded = await ai_service.ask_grounded(payload.question, chunks)
+    except InvalidPromptInput as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+    except PromptTemplateError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Answer prompt is unavailable",
+        ) from None
+    except AIServiceError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.public_detail,
+        ) from None
+
+    answer = grounded.answer
+    return GroundedAnswerResponse(
+        question=payload.question,
+        answer=answer.answer,
+        source_refs=list(answer.source_refs),
+        uncertainty=answer.uncertainty,
+        sources=[
+            AnswerSource(
+                text=chunk.text,
+                similarity=chunk.similarity,
+                document_id=chunk.document_id,
+                chunk_index=chunk.chunk_index,
+            )
+            for chunk in grounded.included_chunks
+        ],
+        metadata=AnswerMetadata(prompt_version=grounded.prompt_version),
     )

@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -30,6 +32,11 @@ from google.genai import Client, types
 from google.genai import _interactions_errors as interaction_errors
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from app.ai.prompting import (
+    DEFAULT_TOKEN_BUDGET,
+    SuppliedChunk,
+    build_grounded_prompt,
+)
 from observability import current_request_id, get_logger
 
 GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
@@ -183,6 +190,15 @@ class AIAnswer(BaseModel):
         return value.strip()
 
 
+@dataclass(frozen=True, slots=True)
+class GroundedAnswer:
+    """A validated answer plus the prompt version and chunks used for it."""
+
+    answer: AIAnswer
+    prompt_version: str
+    included_chunks: tuple[Any, ...]
+
+
 def _provider_schema(schema: Any) -> Any:
     """Remove cosmetic keys the provider does not need to enforce the schema.
 
@@ -294,14 +310,51 @@ class AIService:
         :class:`AIAnswer` schema, and the response is parsed and validated here
         before the route can return it.
         """
+        return await self._generate_answer(
+            system_instruction=AI_INSTRUCTIONS,
+            user_input=prompt,
+        )
+
+    async def ask_grounded(
+        self,
+        question: str,
+        chunks: Iterable[SuppliedChunk],
+        *,
+        token_budget: int = DEFAULT_TOKEN_BUDGET,
+    ) -> GroundedAnswer:
+        """Answer a question strictly from retrieved chunks.
+
+        The versioned template's system instructions and its untrusted
+        context/question section are sent through separate provider fields, just
+        like :meth:`ask`. Prompt validation happens before the client is
+        created, so an invalid question or budget makes no provider call.
+        """
+        built = build_grounded_prompt(question, chunks, token_budget)
+        answer = await self._generate_answer(
+            system_instruction=built.system_instruction,
+            user_input=built.user_input,
+        )
+        return GroundedAnswer(
+            answer=answer,
+            prompt_version=built.version,
+            included_chunks=built.included_chunks,
+        )
+
+    async def _generate_answer(
+        self,
+        *,
+        system_instruction: str,
+        user_input: str,
+    ) -> AIAnswer:
+        """Call the provider with separate instruction/input fields."""
         client = self._get_client()
         started_at = time.perf_counter()
 
         try:
             interaction = await client.aio.interactions.create(
                 model=self._model,
-                system_instruction=AI_INSTRUCTIONS,
-                input=prompt,
+                system_instruction=system_instruction,
+                input=user_input,
                 # The generated Interactions request model only accepts its own
                 # param types or a plain mapping here. Passing the high-level
                 # ``types.GenerationConfig`` makes the request-body union fall

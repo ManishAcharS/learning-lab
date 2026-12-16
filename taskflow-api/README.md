@@ -174,6 +174,7 @@ valid Bearer JWT.
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
+| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -640,6 +641,45 @@ ineffective filter; it never returns their chunks.
 `1 - distance` as `similarity`, so the most relevant chunk has the highest score
 and results are ordered best first. Ties are broken by document ID and chunk
 index for deterministic output.
+
+### Grounded-answer API
+
+`POST /search/answer` accepts the same authenticated request body as
+`POST /search`. It retrieves owned chunks through the same SQL ownership filter,
+builds the versioned grounded prompt `answer_v1` from
+`prompts/answer_v1.txt`, and sends the system instructions separately from the
+untrusted numbered context and question through the existing AI provider. The
+prompt instructs the model to answer only from the numbered chunks, cite factual
+claims as `[1]`, `[2]`, and never invent sources; when the answer is absent it
+returns exactly `I don't know based on the documents`.
+
+Response: `200 OK`
+
+```json
+{
+  "question": "When is the TaskFlow launch?",
+  "answer": "The TaskFlow launch is on December 20. [1]",
+  "source_refs": ["[1] 4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c#0"],
+  "uncertainty": "",
+  "sources": [
+    {
+      "text": "The TaskFlow launch is on December 20.",
+      "similarity": 0.93,
+      "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+      "chunk_index": 0
+    }
+  ],
+  "metadata": {"prompt_version": "answer_v1"}
+}
+```
+
+Citation `[n]` maps to `sources[n - 1]`. The context is budgeted before chunks
+are included: `app/ai/prompting.py` has no tokenizer dependency, so it uses a
+deterministic conservative token estimate documented in that module rather than
+claiming character counts are exact tokens. Whole chunks are included in
+retrieval order only while the numbered context fits the budget, and included
+chunks are renumbered contiguously. The response exposes only the prompt
+version, never the internal prompt or provider configuration.
 
 Docker Compose uses `pgvector/pgvector:pg17`, runs `alembic upgrade head` before
 starting the API, and therefore has the extension available on a fresh volume.
