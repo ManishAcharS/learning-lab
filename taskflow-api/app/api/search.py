@@ -23,6 +23,7 @@ from app.ai.retrieval import (
     RetrievalError,
     retrieve,
 )
+from app.services.guardrails import GuardrailStatus, evaluate_input
 from deps import DbSession, get_current_active_user
 from embedding_service import EmbeddingService, EmbeddingServiceError, get_embedding_service
 from models import User
@@ -380,9 +381,17 @@ async def answer_documents(
     ai_service: Annotated[AIService, Depends(get_ai_service)],
 ) -> GroundedAnswerResponse:
     """Retrieve owned chunks and answer strictly from that context."""
+    guard = evaluate_input(payload.question)
+    if guard.status is GuardrailStatus.REJECTED:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=guard.reason,
+        )
+    question = guard.text
+
     try:
         chunks = await retrieve(
-            payload.question,
+            question,
             payload.document_ids,
             k=payload.k,
             user_id=current_user.id,
@@ -401,7 +410,7 @@ async def answer_documents(
         ) from None
 
     try:
-        grounded = await ai_service.ask_grounded(payload.question, chunks)
+        grounded = await ai_service.ask_grounded(question, chunks)
     except InvalidPromptInput as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -420,7 +429,7 @@ async def answer_documents(
 
     answer = grounded.answer
     return GroundedAnswerResponse(
-        question=payload.question,
+        question=question,
         answer=answer.answer,
         source_refs=list(answer.source_refs),
         uncertainty=answer.uncertainty,

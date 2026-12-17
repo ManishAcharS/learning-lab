@@ -45,6 +45,7 @@ from app.ai.ingest import (
     run_ingestion_job,
 )
 from app.api.search import router as search_router
+from app.services.guardrails import GuardrailStatus, evaluate_input
 from database import (
     DATABASE_BACKEND,
     DATABASE_SOURCE,
@@ -1716,14 +1717,21 @@ async def ask_ai(
 ) -> AIAnswer:
     """Answer one project-planning question through the AI service.
 
-    Authentication is required to prevent anonymous provider spend. The service
-    parses and validates the provider's structured output with Pydantic before
-    returning it, and the route maps safe domain errors to ordinary
-    ``{"detail": ...}`` responses without forwarding provider messages or
-    exception text.
+    Authentication is required to prevent anonymous provider spend. Untrusted
+    input is screened before the provider is reached, and rejected requests never
+    spend provider credits. The service parses and validates the provider's
+    structured output with Pydantic before returning it, and the route maps safe
+    domain errors to ordinary ``{"detail": ...}`` responses without forwarding
+    provider messages or exception text.
     """
+    guard = evaluate_input(ask.prompt)
+    if guard.status is GuardrailStatus.REJECTED:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=guard.reason,
+        )
     try:
-        return await ai_service.ask(ask.prompt)
+        return await ai_service.ask(guard.text)
     except AIServiceError as exc:
         raise HTTPException(
             status_code=exc.status_code,
