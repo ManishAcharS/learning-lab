@@ -44,6 +44,7 @@ from app.ai.ingest import (
     content_hash,
     run_ingestion_job,
 )
+from app.api.ask import router as ask_router
 from app.api.search import router as search_router
 from app.services.guardrails import GuardrailStatus, evaluate_input
 from database import (
@@ -184,6 +185,13 @@ app = FastAPI(
                 "document IDs are a filter only."
             ),
         },
+        {
+            "name": "Ask",
+            "description": (
+                "Authenticated grounded question answering over the caller's "
+                "own retrieved document chunks with validated citations."
+            ),
+        },
     ],
     lifespan=lifespan,
 )
@@ -193,9 +201,11 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
-# Similarity search lives in its own router but shares the application's
-# authentication dependency, request validation handler, and error conventions.
+# Similarity search and grounded answering live in their own routers but share
+# the application's authentication dependency, request validation handler, and
+# error conventions.
 app.include_router(search_router)
+app.include_router(ask_router)
 
 logger = get_logger()
 

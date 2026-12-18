@@ -174,7 +174,7 @@ valid Bearer JWT.
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
-| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |
+| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question and return a grounded answer with only validated, cited sources. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -680,6 +680,33 @@ claiming character counts are exact tokens. Whole chunks are included in
 retrieval order only while the numbered context fits the budget, and included
 chunks are renumbered contiguously. The response exposes only the prompt
 version, never the internal prompt or provider configuration.
+
+`POST /ask` is the end-to-end grounded question endpoint. It accepts
+`{"question": "When is the TaskFlow launch?"}`, applies the existing guardrails,
+retrieves the top five chunks from documents owned by the authenticated user,
+builds the same `answer_v1` prompt, and calls the existing AI service with its
+configured timeout. Its response contains only the answer, the retrieved chunks
+actually cited by validated `[n]` references (deduplicated), `prompt_version`,
+and `latency_ms`:
+
+```json
+{
+  "answer": "The TaskFlow launch is on December 20. [1]",
+  "sources": [
+    {
+      "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+      "chunk_index": 0,
+      "snippet": "The TaskFlow launch is on December 20."
+    }
+  ],
+  "prompt_version": "answer_v1",
+  "latency_ms": 123
+}
+```
+
+Fabricated or out-of-range citations never create sources; an answer with no
+valid supporting source, or when no owned chunks are retrieved, returns exactly
+`I don't know based on the documents` with `sources: []`.
 
 Docker Compose uses `pgvector/pgvector:pg17`, runs `alembic upgrade head` before
 starting the API, and therefore has the extension available on a fresh volume.

@@ -1,0 +1,105 @@
+"""Request and response schemas for the grounded ``POST /ask`` endpoint."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MAX_QUESTION_LENGTH = 2000
+
+
+class AskRequest(BaseModel):
+    """One untrusted question; identity is never accepted from the body."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "question": "When is the TaskFlow launch?",
+            }
+        }
+    )
+
+    question: str = Field(
+        min_length=1,
+        max_length=MAX_QUESTION_LENGTH,
+        description=(
+            "Grounded question, 1-2000 characters after trimming. It is "
+            "screened by the input guardrails and answered only from the "
+            "authenticated user's retrieved document chunks."
+        ),
+        examples=["When is the TaskFlow launch?"],
+    )
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        """Trim surrounding whitespace and reject blank questions."""
+        value = value.strip()
+        if not value:
+            raise ValueError("question must not be empty or whitespace-only")
+        return value
+
+
+class AskSource(BaseModel):
+    """One retrieved chunk cited by the grounded answer."""
+
+    document_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="Source document ID that passed the ownership filter.",
+        examples=["4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"],
+    )
+    chunk_index: int = Field(
+        ge=0,
+        description="Zero-based position of the chunk in its source document.",
+        examples=[0],
+    )
+    snippet: str = Field(
+        min_length=1,
+        description="The retrieved chunk text used as context for the answer.",
+        examples=["The TaskFlow launch is on December 20."],
+    )
+
+
+class AskResponse(BaseModel):
+    """A grounded answer with only validated, deduplicated retrieved sources."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "answer": "The TaskFlow launch is on December 20. [1]",
+                "sources": [
+                    {
+                        "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+                        "chunk_index": 0,
+                        "snippet": "The TaskFlow launch is on December 20.",
+                    }
+                ],
+                "prompt_version": "answer_v1",
+                "latency_ms": 123,
+            }
+        }
+    )
+
+    answer: str = Field(
+        description=(
+            "Grounded answer, or exactly 'I don't know based on the documents' "
+            "when the model refuses or no valid supporting source is cited."
+        ),
+        examples=["The TaskFlow launch is on December 20. [1]"],
+    )
+    sources: list[AskSource] = Field(
+        default_factory=list,
+        description=(
+            "Retrieved chunks actually cited by the validated answer, in "
+            "citation order and deduplicated. Empty on refusal."
+        ),
+    )
+    prompt_version: str = Field(
+        description="Versioned grounded-answer prompt identifier.",
+        examples=["answer_v1"],
+    )
+    latency_ms: int = Field(
+        ge=0,
+        description="End-to-end request processing time in milliseconds.",
+        examples=[123],
+    )

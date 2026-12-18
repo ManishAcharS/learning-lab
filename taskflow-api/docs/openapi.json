@@ -172,6 +172,99 @@
         ]
       }
     },
+    "/ask": {
+      "post": {
+        "tags": [
+          "Ask"
+        ],
+        "summary": "Answer an authenticated question from owned document chunks",
+        "description": "Screens the question with the existing guardrails, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v1 grounded prompt, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Authentication is required so anonymous callers cannot spend provider credits.",
+        "operationId": "ask_question_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/app__schemas__ask__AskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The grounded answer, validated retrieved sources, prompt version, and end-to-end latency.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The question failed validation or an input guardrail."
+          },
+          "429": {
+            "description": "The AI provider rate limit was reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service rate limit exceeded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The question embedding or grounded prompt failed."
+          },
+          "502": {
+            "description": "The embedding or AI provider failed safely.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The configured database is not PostgreSQL with pgvector. Similarity search does not run on SQLite.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Similarity search requires PostgreSQL with pgvector"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The AI provider did not answer within its timeout.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service timed out"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1341,7 +1434,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AskRequest"
+                "$ref": "#/components/schemas/main__AskRequest"
               }
             }
           },
@@ -1698,28 +1791,102 @@
         "title": "AnswerSource",
         "description": "One retrieved chunk that was numbered in the grounded prompt."
       },
-      "AskRequest": {
+      "AskResponse": {
         "properties": {
-          "prompt": {
+          "answer": {
             "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Prompt",
-            "description": "Project-planning question, 1-2000 characters after trimming. It is sent as model input, never as application instructions.",
+            "title": "Answer",
+            "description": "Grounded answer, or exactly 'I don't know based on the documents' when the model refuses or no valid supporting source is cited.",
             "examples": [
-              "Suggest a three-step plan for finishing a release checklist."
+              "The TaskFlow launch is on December 20. [1]"
+            ]
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/AskSource"
+            },
+            "type": "array",
+            "title": "Sources",
+            "description": "Retrieved chunks actually cited by the validated answer, in citation order and deduplicated. Empty on refusal."
+          },
+          "prompt_version": {
+            "type": "string",
+            "title": "Prompt Version",
+            "description": "Versioned grounded-answer prompt identifier.",
+            "examples": [
+              "answer_v1"
+            ]
+          },
+          "latency_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Latency Ms",
+            "description": "End-to-end request processing time in milliseconds.",
+            "examples": [
+              123
             ]
           }
         },
         "type": "object",
         "required": [
-          "prompt"
+          "answer",
+          "prompt_version",
+          "latency_ms"
         ],
-        "title": "AskRequest",
-        "description": "Untrusted user input for the project assistant.",
+        "title": "AskResponse",
+        "description": "A grounded answer with only validated, deduplicated retrieved sources.",
         "example": {
-          "prompt": "Suggest a three-step plan for finishing a release checklist."
+          "answer": "The TaskFlow launch is on December 20. [1]",
+          "latency_ms": 123,
+          "prompt_version": "answer_v1",
+          "sources": [
+            {
+              "chunk_index": 0,
+              "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+              "snippet": "The TaskFlow launch is on December 20."
+            }
+          ]
         }
+      },
+      "AskSource": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Document Id",
+            "description": "Source document ID that passed the ownership filter.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "chunk_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chunk Index",
+            "description": "Zero-based position of the chunk in its source document.",
+            "examples": [
+              0
+            ]
+          },
+          "snippet": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Snippet",
+            "description": "The retrieved chunk text used as context for the answer.",
+            "examples": [
+              "The TaskFlow launch is on December 20."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "chunk_index",
+          "snippet"
+        ],
+        "title": "AskSource",
+        "description": "One retrieved chunk cited by the grounded answer."
       },
       "Body_login_auth_login_post": {
         "properties": {
@@ -2734,6 +2901,52 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "app__schemas__ask__AskRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question",
+            "description": "Grounded question, 1-2000 characters after trimming. It is screened by the input guardrails and answered only from the authenticated user's retrieved document chunks.",
+            "examples": [
+              "When is the TaskFlow launch?"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "AskRequest",
+        "description": "One untrusted question; identity is never accepted from the body.",
+        "example": {
+          "question": "When is the TaskFlow launch?"
+        }
+      },
+      "main__AskRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Prompt",
+            "description": "Project-planning question, 1-2000 characters after trimming. It is sent as model input, never as application instructions.",
+            "examples": [
+              "Suggest a three-step plan for finishing a release checklist."
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "title": "AskRequest",
+        "description": "Untrusted user input for the project assistant.",
+        "example": {
+          "prompt": "Suggest a three-step plan for finishing a release checklist."
+        }
       }
     },
     "securitySchemes": {
@@ -2772,6 +2985,10 @@
     {
       "name": "Search",
       "description": "Authenticated pgvector similarity search over document chunks. Ownership is enforced inside the SQL query; client-supplied document IDs are a filter only."
+    },
+    {
+      "name": "Ask",
+      "description": "Authenticated grounded question answering over the caller's own retrieved document chunks with validated citations."
     }
   ]
 }
