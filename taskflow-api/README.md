@@ -595,11 +595,12 @@ Idempotency:
 ### Similarity search API
 
 `POST /search` embeds one question with the existing `EmbeddingService` using
-the `RETRIEVAL_QUERY` task type, then ranks stored chunks with pgvector's cosine
-distance operator (`<=>`). It requires a Bearer JWT and a PostgreSQL database
-with the `vector` extension; SQLite returns `503` because it cannot execute
-pgvector operators. This endpoint retrieves chunks only. It does not generate a
-RAG answer.
+the `RETRIEVAL_QUERY` task type, then ranks stored chunks with a hybrid score:
+pgvector cosine distance (`<=>`) minus a bounded PostgreSQL English full-text
+lexical boost (`ts_rank_cd`, normalized to `[0, 1)`, weight `0.5`). It requires a
+Bearer JWT and a PostgreSQL database with the `vector` extension; SQLite returns
+`503` because it cannot execute pgvector operators. This endpoint retrieves
+chunks only. It does not generate a RAG answer.
 
 Request:
 
@@ -638,9 +639,10 @@ ordering and limiting. Another user's document ID is therefore only an
 ineffective filter; it never returns their chunks.
 
 `<=>` returns cosine **distance** (`1 - cosine similarity`). The API returns
-`1 - distance` as `similarity`, so the most relevant chunk has the highest score
-and results are ordered best first. Ties are broken by document ID and chunk
-index for deterministic output.
+`1 - distance` as `similarity`; ordering uses the hybrid relevance score, which
+combines that cosine distance with the bounded lexical boost, so results are
+returned best first by hybrid relevance rather than by raw cosine similarity
+alone. Ties are broken by document ID and chunk index for deterministic output.
 
 ### Grounded-answer API
 
@@ -1551,6 +1553,26 @@ In a second terminal, run the smoke test with
 `$env:TASKFLOW_BASE_URL = "http://127.0.0.1:8000"`. Remove the temporary
 database after the check. This validates the application and migrations but
 does not replace a real PostgreSQL deployment test.
+
+## Evaluation results (2026-12-19)
+
+Measured against the real local `POST /ask` endpoint and PostgreSQL 17 +
+pgvector retrieval with the real embedding and generation providers. The
+retrieval baseline was recorded after seeding the committed 4-document corpus;
+the answer baseline is from `evals/results/2026-12-19.md`. The before/after
+values below compare the fixed baseline with the kept hybrid-retrieval change.
+See `evals/results/2026-12-19-after.md` for the controlled experiments,
+including the rejected `/ask` top-k increase.
+
+| Metric | Baseline | After hybrid retrieval | Change |
+| --- | --- | --- | --- |
+| Retrieval Recall@1 | 0.300 | 0.450 | +0.150 |
+| Retrieval Recall@3 | 0.550 | 0.750 | +0.200 |
+| Retrieval Recall@5 | 0.700 | 0.850 | +0.150 |
+| Answer overall | 15/20 (75.0%) | 16/20 (80.0%) | +1 case (+5.0 pp) |
+| Answerable | 7/10 (70.0%) | 8/10 (80.0%) | +1 case (+10.0 pp) |
+| Unanswerable | 5/5 (100.0%) | 5/5 (100.0%) | unchanged |
+| Tricky wording | 3/5 (60.0%) | 3/5 (60.0%) | unchanged |
 
 ## Current limitations
 

@@ -11,10 +11,12 @@ disposable PostgreSQL test URL is configured.
 import pytest
 
 from app.ai.retrieval import (
+    LEXICAL_WEIGHT,
     MAX_DOCUMENT_ID_LENGTH,
     InvalidRetrievalInput,
     RetrievalBackendUnavailable,
     RetrievalDimensionError,
+    _lexical_query,
     retrieve,
 )
 from embedding_config import EMBEDDING_DIMENSIONS
@@ -302,3 +304,27 @@ def test_other_users_document_id_is_only_a_filter():
     assert db.params["document_ids"] == [OTHER_DOCUMENT_ID]
     assert "d.user_id = :user_id" in sql
     assert "AND dc.document_id = ANY(:document_ids)" in sql
+
+
+
+def test_hybrid_ranking_adds_bounded_lexical_query_to_owned_candidates():
+    db = FakeSession()
+    service = FakeEmbeddingService()
+
+    make_retrieval(
+        db,
+        service,
+        question="Which HTTP header carries X-Request-ID?",
+    )
+
+    sql = " ".join(str(db.statement).split())
+    assert "ts_rank_cd(" in sql
+    assert "to_tsvector('english', dc.text)" in sql
+    assert "to_tsquery('english', :lexical_query)" in sql
+    assert db.params["lexical_weight"] == LEXICAL_WEIGHT == 0.5
+    assert db.params["lexical_query"] == "which | http | header | carries | x | request | id"
+
+
+def test_lexical_query_deduplicates_terms_and_handles_no_terms():
+    assert _lexical_query("X-Request-ID x-request-id") == "x | request | id"
+    assert _lexical_query("!!! ... ---") == ""

@@ -37,6 +37,7 @@ so the API can map them to safe responses.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -55,6 +56,9 @@ logger = get_logger()
 POSTGRESQL_DIALECT = "postgresql"
 MAX_QUESTION_LENGTH = 2000
 MAX_DOCUMENT_ID_LENGTH = 64
+LEXICAL_WEIGHT = 0.5
+MAX_LEXICAL_TERMS = 64
+_LEXICAL_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9]+")
 
 # ``:dimensions`` cannot be bound as a SQL parameter in a type modifier, so the
 # validated integer constant is rendered into the statement. It is never taken
@@ -72,7 +76,18 @@ RETRIEVAL_SQL = f"""
     WHERE d.user_id = :user_id
       AND dc.document_id = ANY(:document_ids)
     ORDER BY
-        dc.embedding <=> CAST(:query_embedding AS vector({EMBEDDING_DIMENSIONS})) ASC,
+        (
+            dc.embedding <=> CAST(:query_embedding AS vector({EMBEDDING_DIMENSIONS}))
+        ) - CAST(:lexical_weight AS double precision) * (
+            CASE
+                WHEN :lexical_query = '' THEN 0.0
+                ELSE ts_rank_cd(
+                    to_tsvector('english', dc.text),
+                    to_tsquery('english', :lexical_query),
+                    32
+                )
+            END
+        ) ASC,
         dc.document_id ASC,
         dc.chunk_index ASC
     LIMIT :k
@@ -180,6 +195,21 @@ def _vector_literal(vector: Sequence[float]) -> str:
     return "[" + ",".join(format(float(value), ".17g") for value in vector) + "]"
 
 
+def _lexical_query(question: str) -> str:
+    """Build a safe OR-query string from unique alphanumeric question terms."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for match in _LEXICAL_TOKEN_PATTERN.finditer(question):
+        term = match.group(0).casefold()
+        if term in seen:
+            continue
+        seen.add(term)
+        terms.append(term)
+        if len(terms) >= MAX_LEXICAL_TERMS:
+            break
+    return " | ".join(terms)
+
+
 async def retrieve(
     question: str,
     document_ids: Sequence[str],
@@ -204,8 +234,9 @@ async def retrieve(
             with its query task type.
 
     Returns:
-        Chunks ordered by descending cosine similarity, each carrying its text,
-        source document ID, chunk index, and ``1 - cosine distance`` score.
+        Chunks ordered by the hybrid cosine-distance plus bounded lexical score,
+        each carrying its text, source document ID, chunk index, and
+        ``1 - cosine distance`` score.
 
     Raises:
         InvalidRetrievalInput: A question, document ID, ``k``, or user ID is
@@ -246,6 +277,8 @@ async def retrieve(
             "document_ids": validated_ids,
             "user_id": user_id,
             "k": k,
+            "lexical_query": _lexical_query(question),
+            "lexical_weight": LEXICAL_WEIGHT,
         },
     ).all()
 
