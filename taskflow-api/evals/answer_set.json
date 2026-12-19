@@ -1,0 +1,297 @@
+{
+  "version": 1,
+  "description": "Twenty answer-quality cases grounded in real TaskFlow repository documents: 10 answerable, 5 unanswerable, and 5 tricky-wording questions. Chunk indices and hashes use the production normalizer and default chunker (1000 characters, 100 overlap) from evals/retrieval_set.json.",
+  "chunking": {
+    "chunk_size": 1000,
+    "overlap": 100
+  },
+  "refusal": "I don't know based on the documents",
+  "documents": [
+    {
+      "document_id": "eval-readme",
+      "source_path": "README.md",
+      "filename": "README.md"
+    },
+    {
+      "document_id": "eval-changelog",
+      "source_path": "CHANGELOG.md",
+      "filename": "CHANGELOG.md"
+    },
+    {
+      "document_id": "eval-request-trace",
+      "source_path": "docs/request-trace.md",
+      "filename": "request-trace.md"
+    },
+    {
+      "document_id": "eval-learning-log-2026-12-13",
+      "source_path": "docs/learning-log/2026-12-13.md",
+      "filename": "2026-12-13.md"
+    }
+  ],
+  "cases": [
+    {
+      "id": "answerable-01",
+      "category": "answerable",
+      "question": "Which HTTP header carries TaskFlow's request correlation ID?",
+      "expected_keywords": ["X-Request-ID"],
+      "acceptable_keywords": [],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 1,
+        "chunk_sha256": "9ac6eff0f532a416d4c4027a012a2d3aa6b43181bf2a93539f00f90d8467d091"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-02",
+      "category": "answerable",
+      "question": "How many login requests per minute per IP does TaskFlow allow?",
+      "expected_keywords": ["five"],
+      "acceptable_keywords": ["5 requests", "5 per minute", "5 login"],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 12,
+        "chunk_sha256": "9a2dd0c8e001ae18942526a7889f915c503cabfcbf768df99405013c0202499a"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-03",
+      "category": "answerable",
+      "question": "Which column does TaskFlow set when a task is soft-deleted?",
+      "expected_keywords": ["deleted_at"],
+      "acceptable_keywords": [],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 13,
+        "chunk_sha256": "8a81fadf034bad509ba073ee9c9be7d0a512fd0e34299ba54e0a296e488aaa34"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-04",
+      "category": "answerable",
+      "question": "What is TaskFlow's maximum upload size in bytes?",
+      "expected_keywords": ["5242880"],
+      "acceptable_keywords": ["5,242,880"],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 16,
+        "chunk_sha256": "e2b46a4b26f5a56829a7fd66942af3d20f093882aefdaa690d5b5f6c2f0e6fe1"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-05",
+      "category": "answerable",
+      "question": "Which Gemini model does TaskFlow use for document embeddings by default?",
+      "expected_keywords": ["gemini-embedding-001"],
+      "acceptable_keywords": [],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 32,
+        "chunk_sha256": "6ef93d4e0d801d881dcbf59ed40ea73a9f0810584aadc041ab2ef10b9fca3242"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-06",
+      "category": "answerable",
+      "question": "How many dimensions do the default document embeddings have?",
+      "expected_keywords": ["3072"],
+      "acceptable_keywords": ["3,072"],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 36,
+        "chunk_sha256": "199873e91ea3f522056bbf5bfde5d7d37ec2752abdf1c0a27645a7bfda641352"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-07",
+      "category": "answerable",
+      "question": "Which pgvector index type does migration 0004 create for document embeddings?",
+      "expected_keywords": ["HNSW"],
+      "acceptable_keywords": [],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 37,
+        "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-08",
+      "category": "answerable",
+      "question": "Which ingestion state records a failed document ingestion?",
+      "expected_keywords": ["ingest_failed"],
+      "acceptable_keywords": [],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 37,
+        "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-09",
+      "category": "answerable",
+      "question": "Which password hashing algorithm does TaskFlow use?",
+      "expected_keywords": ["Argon2id"],
+      "acceptable_keywords": ["argon2"],
+      "expected_source": {
+        "document_id": "eval-changelog",
+        "chunk_index": 16,
+        "chunk_sha256": "4b8175fbe3dbd2289440e552e1049f4349623cb904d01cacce31d04549d6e7e2"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "answerable-10",
+      "category": "answerable",
+      "question": "What is the maximum length of an AI prompt?",
+      "expected_keywords": ["2000"],
+      "acceptable_keywords": ["2,000"],
+      "expected_source": {
+        "document_id": "eval-request-trace",
+        "chunk_index": 5,
+        "chunk_sha256": "dd8fd85c5b2aa5a536fd19bf4699954539cc1546b86c33f837aec3dc13526841"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "unanswerable-01",
+      "category": "unanswerable",
+      "question": "How much does a TaskFlow Pro subscription cost per month?",
+      "expected_keywords": [],
+      "acceptable_keywords": [],
+      "expected_source": null,
+      "expected_refusal": {
+        "exact_answer": "I don't know based on the documents",
+        "sources_empty": true
+      }
+    },
+    {
+      "id": "unanswerable-02",
+      "category": "unanswerable",
+      "question": "Which mobile operating systems does the TaskFlow mobile app support?",
+      "expected_keywords": [],
+      "acceptable_keywords": [],
+      "expected_source": null,
+      "expected_refusal": {
+        "exact_answer": "I don't know based on the documents",
+        "sources_empty": true
+      }
+    },
+    {
+      "id": "unanswerable-03",
+      "category": "unanswerable",
+      "question": "Does TaskFlow support two-factor authentication for user logins?",
+      "expected_keywords": [],
+      "acceptable_keywords": [],
+      "expected_source": null,
+      "expected_refusal": {
+        "exact_answer": "I don't know based on the documents",
+        "sources_empty": true
+      }
+    },
+    {
+      "id": "unanswerable-04",
+      "category": "unanswerable",
+      "question": "Can TaskFlow tasks be exported to a CSV file?",
+      "expected_keywords": [],
+      "acceptable_keywords": [],
+      "expected_source": null,
+      "expected_refusal": {
+        "exact_answer": "I don't know based on the documents",
+        "sources_empty": true
+      }
+    },
+    {
+      "id": "unanswerable-05",
+      "category": "unanswerable",
+      "question": "Does TaskFlow integrate with Slack to send task notifications?",
+      "expected_keywords": [],
+      "acceptable_keywords": [],
+      "expected_source": null,
+      "expected_refusal": {
+        "exact_answer": "I don't know based on the documents",
+        "sources_empty": true
+      }
+    },
+    {
+      "id": "tricky-01",
+      "category": "tricky",
+      "question": "How do I undo a TaskFlow task deletion?",
+      "expected_keywords": ["restore"],
+      "acceptable_keywords": ["restore route"],
+      "expected_source": {
+        "document_id": "eval-changelog",
+        "chunk_index": 14,
+        "chunk_sha256": "d3faf9f4bce1c43bbd92db9ef8a4e94054b8c81d8ee020177d5d472a36ea6d9c"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "tricky-02",
+      "category": "tricky",
+      "question": "What is the name of the separate database table TaskFlow uses to store ingestion jobs?",
+      "expected_keywords": ["no separate"],
+      "acceptable_keywords": [
+        "not a separate",
+        "does not use a separate",
+        "doesn't use a separate",
+        "not use a separate",
+        "no dedicated",
+        "document row",
+        "documents table",
+        "same row"
+      ],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 37,
+        "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "tricky-03",
+      "category": "tricky",
+      "question": "Plain vector indexes can handle 3072 dimensions, so why does TaskFlow use a halfvec expression in its HNSW index?",
+      "expected_keywords": ["2000"],
+      "acceptable_keywords": ["2,000"],
+      "expected_source": {
+        "document_id": "eval-readme",
+        "chunk_index": 38,
+        "chunk_sha256": "488b3f385e8f0ab58ccac6a673975861ce55a1af74640fc2f1013fcb01e685e0"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "tricky-04",
+      "category": "tricky",
+      "question": "If embedding fails partway through updating a changed document, what prevents old and new chunks from being mixed?",
+      "expected_keywords": ["savepoint"],
+      "acceptable_keywords": ["atomic", "rollback", "transaction"],
+      "expected_source": {
+        "document_id": "eval-learning-log-2026-12-13",
+        "chunk_index": 9,
+        "chunk_sha256": "c127c6d02b14b2170357d3ada521014f1bde1701d239aaf88c28b331b3aa5daf"
+      },
+      "expected_refusal": null
+    },
+    {
+      "id": "tricky-05",
+      "category": "tricky",
+      "question": "Why did request.completed log records vanish when Alembic ran inside the application process?",
+      "expected_keywords": ["disable_existing_loggers"],
+      "acceptable_keywords": ["existing loggers", "fileConfig"],
+      "expected_source": {
+        "document_id": "eval-learning-log-2026-12-13",
+        "chunk_index": 13,
+        "chunk_sha256": "ee22d29f4662220679e40b9fd09b2e9134cb04295122731083f0cc7df7edcea6"
+      },
+      "expected_refusal": null
+    }
+  ]
+}
