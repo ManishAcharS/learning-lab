@@ -178,7 +178,7 @@
           "Ask"
         ],
         "summary": "Answer an authenticated question from owned document chunks",
-        "description": "Screens the question with the existing guardrails, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v1 grounded prompt, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Authentication is required so anonymous callers cannot spend provider credits.",
+        "description": "Screens the question with the existing guardrails, optionally loads the most recent four complete turns of an owned conversation, rewrites follow-ups into a standalone retrieval query when history exists, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v1 grounded prompt with separate untrusted conversation context, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Conversation ID is optional; omit it to start a new conversation. Another user's or a nonexistent conversation returns 404. Both the question and final answer are persisted together only after generation succeeds.",
         "operationId": "ask_question_ask_post",
         "requestBody": {
           "content": {
@@ -207,6 +207,16 @@
               "application/json": {
                 "example": {
                   "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested conversation does not exist or belongs to another user.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Conversation not found"
                 }
               }
             }
@@ -1793,6 +1803,15 @@
       },
       "AskResponse": {
         "properties": {
+          "conversation_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Conversation Id",
+            "description": "Persistent conversation that owns this question-answer turn. Pass it on the next request to continue the conversation.",
+            "examples": [
+              12
+            ]
+          },
           "answer": {
             "type": "string",
             "title": "Answer",
@@ -1829,6 +1848,7 @@
         },
         "type": "object",
         "required": [
+          "conversation_id",
           "answer",
           "prompt_version",
           "latency_ms"
@@ -1837,6 +1857,7 @@
         "description": "A grounded answer with only validated, deduplicated retrieved sources.",
         "example": {
           "answer": "The TaskFlow launch is on December 20. [1]",
+          "conversation_id": 12,
           "latency_ms": 123,
           "prompt_version": "answer_v1",
           "sources": [
@@ -2913,6 +2934,22 @@
             "examples": [
               "When is the TaskFlow launch?"
             ]
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id",
+            "description": "Optional existing conversation owned by the authenticated user. Omit to start a new conversation. A missing or other user's ID returns 404.",
+            "examples": [
+              12
+            ]
           }
         },
         "type": "object",
@@ -2922,6 +2959,7 @@
         "title": "AskRequest",
         "description": "One untrusted question; identity is never accepted from the body.",
         "example": {
+          "conversation_id": 12,
           "question": "When is the TaskFlow launch?"
         }
       },

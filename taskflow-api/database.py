@@ -156,6 +156,14 @@ def init_db() -> None:
     columns on an existing table, so real schema changes need a migration.
     """
     # Import models so their tables are registered on Base.metadata.
-    from models import Comment, Document, DocumentChunk, Task, User  # noqa: F401
+    from models import (  # noqa: F401
+        Comment,
+        Conversation,
+        Document,
+        DocumentChunk,
+        Message,
+        Task,
+        User,
+    )
 
     Base.metadata.create_all(bind=engine)

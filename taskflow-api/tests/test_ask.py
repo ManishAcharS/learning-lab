@@ -257,8 +257,8 @@ def test_ask_requires_authentication(api_environment):
     assert response.json() == {"detail": "Could not validate credentials"}
 
 
-def test_ask_request_accepts_only_the_question():
-    assert set(AskRequest.model_fields) == {"question"}
+def test_ask_request_accepts_only_the_question_and_conversation_id():
+    assert set(AskRequest.model_fields) == {"question", "conversation_id"}
 
 
 @pytest.mark.parametrize(
@@ -344,7 +344,15 @@ def test_known_question_returns_answer_and_valid_retrieved_source(
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"answer", "sources", "prompt_version", "latency_ms"}
+    assert set(body) == {
+        "conversation_id",
+        "answer",
+        "sources",
+        "prompt_version",
+        "latency_ms",
+    }
+    assert isinstance(body["conversation_id"], int)
+    assert body["conversation_id"] >= 1
     assert body["answer"] == "The TaskFlow launch is on December 20. [1]"
     assert body["sources"] == [
         {

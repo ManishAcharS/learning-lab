@@ -14,6 +14,7 @@ class AskRequest(BaseModel):
         json_schema_extra={
             "example": {
                 "question": "When is the TaskFlow launch?",
+                "conversation_id": 12,
             }
         }
     )
@@ -27,6 +28,16 @@ class AskRequest(BaseModel):
             "authenticated user's retrieved document chunks."
         ),
         examples=["When is the TaskFlow launch?"],
+    )
+    conversation_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Optional existing conversation owned by the authenticated user. "
+            "Omit to start a new conversation. A missing or other user's ID "
+            "returns 404."
+        ),
+        examples=[12],
     )
 
     @field_validator("question")
@@ -66,6 +77,7 @@ class AskResponse(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
+                "conversation_id": 12,
                 "answer": "The TaskFlow launch is on December 20. [1]",
                 "sources": [
                     {
@@ -80,6 +92,14 @@ class AskResponse(BaseModel):
         }
     )
 
+    conversation_id: int = Field(
+        ge=1,
+        description=(
+            "Persistent conversation that owns this question-answer turn. "
+            "Pass it on the next request to continue the conversation."
+        ),
+        examples=[12],
+    )
     answer: str = Field(
         description=(
             "Grounded answer, or exactly 'I don't know based on the documents' "

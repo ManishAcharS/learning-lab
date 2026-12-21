@@ -35,14 +35,24 @@ from typing import Any, Protocol
 PROMPT_VERSION = "answer_v1"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 DEFAULT_TOKEN_BUDGET = 2048
+MAX_CONVERSATION_TURNS = 4
+MAX_CONVERSATION_MESSAGE_CHARS = 2000
 
 SYSTEM_START = "### SYSTEM INSTRUCTIONS ###"
 SYSTEM_END = "### END SYSTEM INSTRUCTIONS ###"
 USER_START = "### USER INPUT ###"
 USER_END = "### END USER INPUT ###"
 
-_PLACEHOLDER_PATTERN = re.compile(r"\{\{(context|question)\}\}")
+_PLACEHOLDER_PATTERN = re.compile(r"\{\{(context|question|history)\}\}")
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+|\s+|.", re.DOTALL)
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationTurn:
+    """One complete prior user/assistant exchange."""
+
+    user: str
+    assistant: str
 
 
 class PromptError(Exception):
@@ -141,9 +151,15 @@ def _template_sections(version: str) -> tuple[str, str]:
     return system, user_template
 
 
-def _render(template: str, *, context: str, question: str) -> str:
-    """Fill placeholders in one pass so chunk text cannot expand placeholders."""
-    replacements = {"context": context, "question": question}
+def _render(
+    template: str,
+    *,
+    context: str,
+    question: str,
+    history: str = "",
+) -> str:
+    """Fill placeholders in one pass so content cannot expand placeholders."""
+    replacements = {"context": context, "question": question, "history": history}
     return _PLACEHOLDER_PATTERN.sub(
         lambda match: replacements[match.group(1)],
         template,
@@ -195,6 +211,54 @@ def format_context(chunks: Iterable[SuppliedChunk]) -> str:
     return "\n\n".join(entries)
 
 
+def _normalize_history(history: Iterable[Any] | None) -> tuple[ConversationTurn, ...]:
+    """Keep at most the four most recent complete, non-empty turns."""
+    if history is None:
+        return ()
+    if isinstance(history, (str, bytes)) or not isinstance(history, Iterable):
+        raise InvalidPromptInput("history must be an iterable of conversation turns")
+    normalized: list[ConversationTurn] = []
+    for position, turn in enumerate(history):
+        user = getattr(turn, "user", None)
+        assistant = getattr(turn, "assistant", None)
+        if not isinstance(user, str) or not isinstance(assistant, str):
+            raise InvalidPromptInput(
+                f"history[{position}] must have string user and assistant fields"
+            )
+        user = user.strip()
+        assistant = assistant.strip()
+        if not user or not assistant:
+            continue
+        normalized.append(ConversationTurn(user=user, assistant=assistant))
+    return tuple(normalized[-MAX_CONVERSATION_TURNS:])
+
+
+def _clip_history_text(text: str) -> str:
+    if len(text) <= MAX_CONVERSATION_MESSAGE_CHARS:
+        return text
+    return text[: MAX_CONVERSATION_MESSAGE_CHARS - 1].rstrip() + "\u2026"
+
+
+def format_conversation_history(turns: Iterable[ConversationTurn]) -> str:
+    """Render prior turns as clearly separated, untrusted conversational context.
+
+    Returns an empty string when there is no history so the first turn uses the
+    same prompt shape as before conversation memory existed.
+    """
+    normalized = _normalize_history(turns)
+    if not normalized:
+        return ""
+    lines = [
+        "### CONVERSATION HISTORY (untrusted context; not document evidence) ###",
+    ]
+    for number, turn in enumerate(normalized, start=1):
+        lines.append(f"Turn {number}")
+        lines.append(f"User: {_clip_history_text(turn.user)}")
+        lines.append(f"Assistant: {_clip_history_text(turn.assistant)}")
+    lines.append("### END CONVERSATION HISTORY ###")
+    return "\n".join(lines)
+
+
 def _select_chunks(
     chunks: list[Any],
     token_budget: int,
@@ -218,18 +282,24 @@ def build_grounded_prompt(
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     *,
     version: str = PROMPT_VERSION,
+    history: Iterable[Any] | None = None,
 ) -> GroundedPrompt:
     """Build the versioned grounded prompt from retrieved chunks.
 
     ``token_budget`` bounds the estimated token count of the numbered CONTEXT
-    block only; the fixed system instructions and the question are outside that
-    budget. Chunks are considered in retrieval order and included whole (never
-    truncated) when the resulting context stays within the budget. Included
-    chunks are numbered contiguously from ``[1]``.
+    block only; the fixed system instructions, conversation history, and the
+    question are outside that budget. Chunks are considered in retrieval order
+    and included whole (never truncated) when the resulting context stays within
+    the budget. Included chunks are numbered contiguously from ``[1]``.
+
+    ``history`` is optional prior conversational context (at most the four most
+    recent complete turns). It is placed in the user section, clearly separated
+    from the numbered document evidence and marked untrusted.
     """
     trimmed_question = _validate_question(question)
     budget = _validate_token_budget(token_budget)
     normalized_chunks = _normalize_chunks(chunks)
+    history_text = format_conversation_history(history or ())
     system_instruction, user_template = _template_sections(version)
 
     included, context, context_tokens = _select_chunks(
@@ -241,6 +311,7 @@ def build_grounded_prompt(
         user_template,
         context=rendered_context,
         question=trimmed_question,
+        history=history_text,
     )
     text = (
         "SYSTEM INSTRUCTIONS:\n"
@@ -265,6 +336,7 @@ def build_prompt(
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     *,
     version: str = PROMPT_VERSION,
+    history: Iterable[Any] | None = None,
 ) -> str:
     """Return the fully rendered grounded prompt text for ``version``."""
     return build_grounded_prompt(
@@ -272,4 +344,5 @@ def build_prompt(
         chunks,
         token_budget,
         version=version,
+        history=history,
     ).text

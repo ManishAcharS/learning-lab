@@ -24,31 +24,40 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from ai_service import AIService, AIServiceError, GroundedAnswer, get_ai_service
 from app.ai.prompting import (
+    MAX_CONVERSATION_TURNS,
     PROMPT_VERSION,
+    ConversationTurn,
     InvalidPromptInput,
     PromptTemplateError,
 )
+from app.ai.query_rewrite import rewrite_standalone_query
 from app.ai.retrieval import (
     InvalidRetrievalInput,
     RetrievalError,
     retrieve,
 )
 from app.schemas.ask import AskRequest, AskResponse, AskSource
-from app.services.guardrails import GuardrailStatus, evaluate_input
+from app.services.guardrails import (
+    GuardrailStatus,
+    evaluate_input,
+)
 from deps import DbSession, get_current_active_user
 from embedding_service import (
     EmbeddingService,
     EmbeddingServiceError,
     get_embedding_service,
 )
-from models import Document, User
+from models import Conversation, Document, Message, User
 
 router = APIRouter()
 
@@ -56,6 +65,11 @@ CurrentUser = Annotated[User, Depends(get_current_active_user)]
 
 TOP_K = 5
 REFUSAL = "I don't know based on the documents"
+# Bounded scan so a malformed or very long thread can never load an unlimited
+# number of rows; normal threads persist complete user/assistant pairs.
+HISTORY_SCAN_LIMIT = 32
+CONVERSATION_NOT_FOUND_DETAIL = "Conversation not found"
+CONVERSATION_SAVE_FAILED_DETAIL = "Conversation could not be saved"
 
 # The prompt numbers included chunks contiguously as [1], [2], ...
 _CITATION_PATTERN = re.compile(r"\[(\d+)\]")
@@ -134,6 +148,93 @@ def _resolve_grounded_answer(
     return cleaned_answer, sources
 
 
+def _load_recent_turns(
+    db: Session,
+    conversation_id: int,
+) -> list[ConversationTurn]:
+    """Load at most four complete, guardrail-safe prior turns in order.
+
+    Messages are read newest-first with a hard scan bound, reversed into
+    chronological order, and paired as complete user/assistant turns. Trailing
+    or malformed unpaired messages are ignored. Each stored message is treated
+    as untrusted content; a turn containing a high-confidence injection attempt
+    is excluded from both rewriting and the answer prompt.
+    """
+    rows = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.id.desc())
+        .limit(HISTORY_SCAN_LIMIT)
+    ).all()
+    rows.reverse()
+
+    turns: list[ConversationTurn] = []
+    pending_user: str | None = None
+    for row in rows:
+        if row.role == "user":
+            pending_user = row.content
+        elif row.role == "assistant" and pending_user is not None:
+            if (
+                evaluate_input(pending_user).status is not GuardrailStatus.REJECTED
+                and evaluate_input(row.content).status
+                is not GuardrailStatus.REJECTED
+            ):
+                turns.append(
+                    ConversationTurn(
+                        user=pending_user,
+                        assistant=row.content,
+                    )
+                )
+            pending_user = None
+    return turns[-MAX_CONVERSATION_TURNS:]
+
+
+def _persist_turn(
+    db: Session,
+    conversation: Conversation | None,
+    *,
+    user_id: int,
+    question: str,
+    answer: str,
+) -> int:
+    """Atomically save one complete user/assistant turn.
+
+    A new conversation and both messages are committed together only after the
+    answer has been produced. Any database failure rolls back the whole write,
+    so callers never observe an empty conversation or a user message without
+    its matching assistant response.
+    """
+    try:
+        if conversation is None:
+            conversation = Conversation(user_id=user_id)
+            db.add(conversation)
+            db.flush()
+        else:
+            conversation.updated_at = datetime.now(timezone.utc)
+        db.add_all(
+            [
+                Message(
+                    conversation_id=conversation.id,
+                    role="user",
+                    content=question,
+                ),
+                Message(
+                    conversation_id=conversation.id,
+                    role="assistant",
+                    content=answer,
+                ),
+            ]
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=CONVERSATION_SAVE_FAILED_DETAIL,
+        ) from None
+    return conversation.id
+
+
 ASK_UNAUTHORIZED_RESPONSE = {
     "description": "Missing, invalid, expired, or user-less Bearer token.",
     "content": {
@@ -167,15 +268,20 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
     tags=["Ask"],
     summary="Answer an authenticated question from owned document chunks",
     description=(
-        "Screens the question with the existing guardrails, retrieves the top "
-        "five chunks from documents owned by the authenticated user through "
-        "the existing pgvector retrieval, builds the versioned answer_v1 "
-        "grounded prompt, and calls the existing AI provider with its "
+        "Screens the question with the existing guardrails, optionally loads "
+        "the most recent four complete turns of an owned conversation, rewrites "
+        "follow-ups into a standalone retrieval query when history exists, "
+        "retrieves the top five chunks from documents owned by the "
+        "authenticated user through the existing pgvector retrieval, builds the "
+        "versioned answer_v1 grounded prompt with separate untrusted "
+        "conversation context, and calls the existing AI provider with its "
         "configured timeout. Only retrieved chunks actually cited by the "
         "validated answer are returned as sources; fabricated citations are "
         "rejected and an answer without a valid supporting source becomes the "
-        "exact refusal with empty sources. Authentication is required so "
-        "anonymous callers cannot spend provider credits."
+        "exact refusal with empty sources. Conversation ID is optional; omit it "
+        "to start a new conversation. Another user's or a nonexistent "
+        "conversation returns 404. Both the question and final answer are "
+        "persisted together only after generation succeeds."
     ),
     response_description=(
         "The grounded answer, validated retrieved sources, prompt version, "
@@ -183,6 +289,17 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
     ),
     responses={
         401: ASK_UNAUTHORIZED_RESPONSE,
+        404: {
+            "description": (
+                "The requested conversation does not exist or belongs to "
+                "another user."
+            ),
+            "content": {
+                "application/json": {
+                    "example": {"detail": CONVERSATION_NOT_FOUND_DETAIL},
+                }
+            },
+        },
         422: ASK_VALIDATION_RESPONSE,
         429: {
             "description": "The AI provider rate limit was reached.",
@@ -232,6 +349,25 @@ async def ask_question(
         )
     question = guard.text
 
+    # Conversation ownership is verified from the verified JWT subject and the
+    # conversation's stored user_id. Nonexistent and foreign conversations are
+    # indistinguishable 404 responses.
+    conversation: Conversation | None = None
+    history_turns: list[ConversationTurn] = []
+    if payload.conversation_id is not None:
+        conversation = db.scalar(
+            select(Conversation).where(
+                Conversation.id == payload.conversation_id,
+                Conversation.user_id == current_user.id,
+            )
+        )
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=CONVERSATION_NOT_FOUND_DETAIL,
+            )
+        history_turns = _load_recent_turns(db, conversation.id)
+
     # Ownership comes only from the verified JWT subject. Passing the owned
     # document IDs is an extra restriction; retrieve() also filters the SQL on
     # documents.user_id before ordering and limiting.
@@ -241,9 +377,17 @@ async def ask_question(
         ).all()
     )
 
+    # Resolve conversational references before retrieval. The final answer is
+    # still generated from the original question and separate document evidence.
+    retrieval_question = await rewrite_standalone_query(
+        question,
+        history_turns,
+        ai_service,
+    )
+
     try:
         chunks = await retrieve(
-            question,
+            retrieval_question,
             owned_document_ids,
             k=TOP_K,
             user_id=current_user.id,
@@ -264,37 +408,51 @@ async def ask_question(
     def _latency_ms() -> int:
         return max(0, int(round((time.perf_counter() - started_at) * 1000)))
 
-    # No matching owned context: refuse without an unnecessary provider call.
+    prompt_version = PROMPT_VERSION
     if not chunks:
-        return AskResponse(
-            answer=REFUSAL,
-            sources=[],
-            prompt_version=PROMPT_VERSION,
-            latency_ms=_latency_ms(),
-        )
+        # No matching owned context: refuse without an unnecessary answer call.
+        answer_text = REFUSAL
+        sources: list[AskSource] = []
+    else:
+        try:
+            if history_turns:
+                grounded = await ai_service.ask_grounded(
+                    question,
+                    chunks,
+                    history=history_turns,
+                )
+            else:
+                grounded = await ai_service.ask_grounded(question, chunks)
+        except InvalidPromptInput as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from None
+        except PromptTemplateError:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Answer prompt is unavailable",
+            ) from None
+        except AIServiceError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=exc.public_detail,
+            ) from None
 
-    try:
-        grounded = await ai_service.ask_grounded(question, chunks)
-    except InvalidPromptInput as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from None
-    except PromptTemplateError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Answer prompt is unavailable",
-        ) from None
-    except AIServiceError as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail=exc.public_detail,
-        ) from None
+        answer_text, sources = _resolve_grounded_answer(grounded)
+        prompt_version = grounded.prompt_version
 
-    answer, sources = _resolve_grounded_answer(grounded)
+    conversation_id = _persist_turn(
+        db,
+        conversation,
+        user_id=current_user.id,
+        question=question,
+        answer=answer_text,
+    )
     return AskResponse(
-        answer=answer,
+        conversation_id=conversation_id,
+        answer=answer_text,
         sources=sources,
-        prompt_version=grounded.prompt_version,
+        prompt_version=prompt_version,
         latency_ms=_latency_ms(),
     )

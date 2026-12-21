@@ -107,6 +107,11 @@ class User(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    conversations: Mapped[list["Conversation"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class Comment(Base):
@@ -242,3 +247,9 @@ class DocumentChunk(Base):
     )
 
     document: Mapped[Document] = relationship(back_populates="chunks")
+
+
+# Imported last so both models share the same ``Base`` metadata as the core
+# tables and are registered whenever ``models`` is imported (app startup,
+# Alembic, and tests).
+from app.models.conversation import Conversation, Message  # noqa: E402,F401

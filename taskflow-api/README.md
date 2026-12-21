@@ -174,7 +174,7 @@ valid Bearer JWT.
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
-| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question and return a grounded answer with only validated, cited sources. | `200` |
+| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -687,12 +687,13 @@ version, never the internal prompt or provider configuration.
 `{"question": "When is the TaskFlow launch?"}`, applies the existing guardrails,
 retrieves the top five chunks from documents owned by the authenticated user,
 builds the same `answer_v1` prompt, and calls the existing AI service with its
-configured timeout. Its response contains only the answer, the retrieved chunks
-actually cited by validated `[n]` references (deduplicated), `prompt_version`,
-and `latency_ms`:
+configured timeout. Its response contains the conversation ID, only the answer,
+the retrieved chunks actually cited by validated `[n]` references
+(deduplicated), `prompt_version`, and `latency_ms`:
 
 ```json
 {
+  "conversation_id": 12,
   "answer": "The TaskFlow launch is on December 20. [1]",
   "sources": [
     {
@@ -705,6 +706,22 @@ and `latency_ms`:
   "latency_ms": 123
 }
 ```
+
+Pass `conversation_id` on a follow-up request to continue that conversation.
+Omitting it starts a new conversation. Another user's or a nonexistent
+conversation returns `404` with `{"detail": "Conversation not found"}`.
+Ownership is always derived from the JWT and the conversation's stored
+`user_id`.
+
+Conversation memory loads at most the four most recent complete turns (eight
+messages) in chronological order. Follow-up questions are rewritten into a
+standalone retrieval query using the existing AI provider before retrieval,
+with the original question preserved if rewriting fails; the final answer is
+still generated from the original question and the retrieved document chunks.
+History is untrusted context for resolving references only, never factual
+evidence. The question and final answer are persisted as a complete turn only
+after generation succeeds, so provider or retrieval failures leave no partial
+turn behind.
 
 Fabricated or out-of-range citations never create sources; an answer with no
 valid supporting source, or when no owned chunks are retrieved, returns exactly

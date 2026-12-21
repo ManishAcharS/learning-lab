@@ -24,6 +24,7 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 ALEMBIC_INI = os.path.join(PROJECT_DIR, "alembic.ini")
 PREVIOUS_REVISION = "0003_add_comments_table"
 NEW_TABLES = {"documents", "document_chunks"}
+CONVERSATION_TABLES = {"conversations", "messages"}
 
 
 def alembic_config(database_url: str) -> Config:
@@ -69,6 +70,29 @@ def upgrade_and_downgrade_sqlite(monkeypatch, tmp_path):
             constraint["name"] == "uq_document_chunks_document_chunk"
             for constraint in constraints
         )
+        assert CONVERSATION_TABLES <= tables
+        assert {
+            "id",
+            "user_id",
+            "created_at",
+            "updated_at",
+        } <= {
+            column["name"] for column in inspector.get_columns("conversations")
+        }
+        message_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("messages")
+        }
+        assert {"id", "conversation_id", "role", "content", "created_at"} <= set(
+            message_columns
+        )
+        assert message_columns["role"]["nullable"] is False
+        assert {
+            index["name"] for index in inspector.get_indexes("messages")
+        } >= {"ix_messages_conversation_id"}
+        assert {
+            index["name"] for index in inspector.get_indexes("conversations")
+        } >= {"ix_conversations_user_id"}
     finally:
         engine.dispose()
 
@@ -77,7 +101,7 @@ def upgrade_and_downgrade_sqlite(monkeypatch, tmp_path):
     engine = create_engine(database_url)
     try:
         remaining = set(inspect(engine).get_table_names())
-        assert not (NEW_TABLES & remaining)
+        assert not ((NEW_TABLES | CONVERSATION_TABLES) & remaining)
         assert "tasks" in remaining
     finally:
         engine.dispose()
@@ -114,6 +138,8 @@ def test_postgresql_offline_migration_sql_enables_pgvector_and_hnsw(monkeypatch)
     assert "USING hnsw" in sql
     assert "halfvec(3072)" in sql
     assert "halfvec_cosine_ops" in sql
+    assert "CREATE TABLE conversations" in sql
+    assert "CREATE TABLE messages" in sql
 
 
 def test_postgresql_migration_upgrade_and_downgrade(monkeypatch):
@@ -185,9 +211,10 @@ def test_postgresql_migration_upgrade_and_downgrade(monkeypatch):
             constraint["name"] == "uq_document_chunks_document_chunk"
             for constraint in constraints
         )
+        assert CONVERSATION_TABLES <= tables
 
         command.downgrade(config, PREVIOUS_REVISION)
         remaining = set(inspect(engine).get_table_names())
-        assert not (NEW_TABLES & remaining)
+        assert not ((NEW_TABLES | CONVERSATION_TABLES) & remaining)
     finally:
         engine.dispose()

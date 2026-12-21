@@ -12,7 +12,15 @@ from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 from database import DATABASE_URL, Base, normalize_database_url
-from models import Comment, Document, DocumentChunk, Task, User  # noqa: F401  (register tables on Base.metadata)
+from models import (  # noqa: F401  (register tables on Base.metadata)
+    Comment,
+    Conversation,
+    Document,
+    DocumentChunk,
+    Message,
+    Task,
+    User,
+)
 
 config = context.config
 
