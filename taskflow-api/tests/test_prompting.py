@@ -81,8 +81,8 @@ def test_chunks_are_numbered_contiguously_in_order():
     assert built.included_chunks == tuple(sample_chunks())
 
 
-def test_prompt_version_and_template_are_answer_v1():
-    assert PROMPT_VERSION == "answer_v1"
+def test_prompt_version_and_template_are_answer_v2():
+    assert PROMPT_VERSION == "answer_v2"
     built = build_grounded_prompt("What happened?", sample_chunks())
 
     assert built.version == PROMPT_VERSION

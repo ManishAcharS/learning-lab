@@ -1,9 +1,11 @@
 """Versioned grounded-answer prompt construction.
 
-The prompt template lives in ``prompts/answer_v1.txt`` and is addressed by the
-public :data:`PROMPT_VERSION` identifier. The template keeps trusted system
-instructions separate from the untrusted context and question, so callers can
-send the two sections through separate provider fields.
+The default prompt template lives in ``prompts/answer_v2.txt`` and is
+addressed by the public :data:`PROMPT_VERSION` identifier. The immutable
+``prompts/answer_v1.txt`` baseline remains available by explicit version.
+Templates keep trusted system instructions separate from the untrusted context
+and question, so callers can send the two sections through separate provider
+fields.
 
 Token accounting
 ----------------
@@ -32,7 +34,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
-PROMPT_VERSION = "answer_v1"
+from app.ai.safety import (
+    CONTEXT_BEGIN,
+    CONTEXT_END,
+    format_retrieved_context,
+)
+
+PROMPT_VERSION = "answer_v2"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 DEFAULT_TOKEN_BUDGET = 2048
 MAX_CONVERSATION_TURNS = 4
@@ -148,6 +156,14 @@ def _template_sections(version: str) -> tuple[str, str]:
         raise PromptTemplateError(
             f"prompt template {version!r} must contain context and question placeholders"
         )
+    if CONTEXT_BEGIN not in user_template or CONTEXT_END not in user_template:
+        raise PromptTemplateError(
+            f"prompt template {version!r} is missing untrusted-context delimiters"
+        )
+    if "{{context}}" not in user_template.split(CONTEXT_BEGIN, 1)[1].split(CONTEXT_END, 1)[0]:
+        raise PromptTemplateError(
+            f"prompt template {version!r} must place context inside untrusted delimiters"
+        )
     return system, user_template
 
 
@@ -203,12 +219,13 @@ def _normalize_chunks(chunks: Iterable[SuppliedChunk]) -> list[Any]:
 
 
 def format_context(chunks: Iterable[SuppliedChunk]) -> str:
-    """Render chunks as contiguous ``[1]``, ``[2]``, ... context entries."""
-    entries = [
-        f"[{number}]\n{chunk.text.strip()}"
-        for number, chunk in enumerate(chunks, start=1)
-    ]
-    return "\n\n".join(entries)
+    """Render chunks as isolated, numbered untrusted context entries.
+
+    The safety helper adds data-only begin/end labels around each document
+    while preserving contiguous ``[1]``, ``[2]``, ... numbering and the
+    document's actual text inside the boundary.
+    """
+    return format_retrieved_context(chunks)
 
 
 def _normalize_history(history: Iterable[Any] | None) -> tuple[ConversationTurn, ...]:

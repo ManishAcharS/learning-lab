@@ -361,7 +361,7 @@ def test_known_question_returns_answer_and_valid_retrieved_source(
             "snippet": "The TaskFlow launch is on December 20.",
         }
     ]
-    assert body["prompt_version"] == PROMPT_VERSION == "answer_v1"
+    assert body["prompt_version"] == PROMPT_VERSION == "answer_v2"
     assert isinstance(body["latency_ms"], int)
     assert body["latency_ms"] >= 0
     assert captured == {
@@ -413,7 +413,7 @@ def test_refusal_returns_exact_answer_and_empty_sources(
     body = response.json()
     assert body["answer"] == REFUSAL
     assert body["sources"] == []
-    assert body["prompt_version"] == "answer_v1"
+    assert body["prompt_version"] == "answer_v2"
     assert isinstance(body["latency_ms"], int)
     assert body["latency_ms"] >= 0
 
@@ -437,7 +437,7 @@ def test_no_retrieved_chunks_returns_refusal_without_llm_call(
     body = response.json()
     assert body["answer"] == REFUSAL
     assert body["sources"] == []
-    assert body["prompt_version"] == "answer_v1"
+    assert body["prompt_version"] == "answer_v2"
     assert body["latency_ms"] >= 0
     assert captured["document_ids"] == [OWNER_DOCUMENT_ID]
     assert captured["user_id"] == api_environment.owner.id
@@ -461,7 +461,7 @@ def test_user_without_documents_refuses_without_provider_call(
     assert response.status_code == 200
     assert response.json()["answer"] == REFUSAL
     assert response.json()["sources"] == []
-    assert response.json()["prompt_version"] == "answer_v1"
+    assert response.json()["prompt_version"] == "answer_v2"
     assert interactions.calls == []
     assert api_environment.embedding_service.questions == []
 
@@ -526,7 +526,7 @@ def test_fabricated_only_citation_becomes_refusal_without_source(
     body = response.json()
     assert body["answer"] == REFUSAL
     assert body["sources"] == []
-    assert body["prompt_version"] == "answer_v1"
+    assert body["prompt_version"] == "answer_v2"
     assert "fabricated-document" not in response.text
     assert "[2]" not in response.text
 
@@ -577,7 +577,7 @@ def test_invalid_and_duplicate_citations_are_dropped_and_sources_deduplicated(
     assert "[9]" not in body["answer"]
     assert "[1]" in body["answer"]
     assert "[2]" in body["answer"]
-    assert body["prompt_version"] == "answer_v1"
+    assert body["prompt_version"] == "answer_v2"
     assert body["latency_ms"] >= 0
 
 

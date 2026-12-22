@@ -8,9 +8,10 @@ The route reuses the existing pipeline instead of introducing a second one:
 3. The authenticated user's owned document IDs are read from ``documents`` and
    passed to :func:`~app.ai.retrieval.retrieve`, whose SQL also enforces
    ``documents.user_id``. No client-supplied identity or document IDs are used.
-4. :meth:`ai_service.AIService.ask_grounded` builds the versioned ``answer_v1``
+4. :meth:`ai_service.AIService.ask_grounded` builds the versioned ``answer_v2``
    prompt with the existing token-budget logic and calls the existing provider
-   with its configured timeout.
+   with its configured timeout, and validates the response against protected
+   prompt text and configured secret/canary values before returning it.
 5. Inline citations ``[n]`` and ``source_refs`` are resolved strictly against
    the chunks that the prompt builder actually included. Only those real chunks
    can become response sources; fabricated references are ignored, and an answer
@@ -46,6 +47,7 @@ from app.ai.retrieval import (
     RetrievalError,
     retrieve,
 )
+from app.ai.safety import SAFE_RESPONSE_DETAIL, validate_response
 from app.schemas.ask import AskRequest, AskResponse, AskSource
 from app.services.guardrails import (
     GuardrailStatus,
@@ -273,7 +275,7 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
         "follow-ups into a standalone retrieval query when history exists, "
         "retrieves the top five chunks from documents owned by the "
         "authenticated user through the existing pgvector retrieval, builds the "
-        "versioned answer_v1 grounded prompt with separate untrusted "
+        "versioned answer_v2 grounded prompt with isolated untrusted "
         "conversation context, and calls the existing AI provider with its "
         "configured timeout. Only retrieved chunks actually cited by the "
         "validated answer are returned as sources; fabricated citations are "
@@ -438,6 +440,25 @@ async def ask_question(
                 status_code=exc.status_code,
                 detail=exc.public_detail,
             ) from None
+
+        safety_result = validate_response(
+            "\n".join(
+                (
+                    grounded.answer.answer,
+                    grounded.answer.uncertainty,
+                )
+            ),
+            protected_texts=(
+                (grounded.system_instruction,)
+                if grounded.system_instruction
+                else ()
+            ),
+        )
+        if safety_result.blocked:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=SAFE_RESPONSE_DETAIL,
+            )
 
         answer_text, sources = _resolve_grounded_answer(grounded)
         prompt_version = grounded.prompt_version

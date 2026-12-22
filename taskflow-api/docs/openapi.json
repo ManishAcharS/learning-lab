@@ -85,7 +85,7 @@
           "Search"
         ],
         "summary": "Answer a question from owned document chunks",
-        "description": "Retrieves owned chunks through the same ownership-filtered similarity search as POST /search, builds the versioned grounded-answer prompt (answer_v1) with the chunks that fit the context budget, and asks the existing AI provider to answer only from those numbered chunks. Citations like [1] refer to ``sources[0]``. The response metadata includes only the prompt version; the internal prompt and provider configuration are never returned.",
+        "description": "Retrieves owned chunks through the same ownership-filtered similarity search as POST /search, builds the versioned grounded-answer prompt (answer_v2) with the chunks that fit the context budget, and asks the existing AI provider to answer only from those numbered chunks. Citations like [1] refer to ``sources[0]``. The response metadata includes only the prompt version; the internal prompt and provider configuration are never returned.",
         "operationId": "answer_documents_search_answer_post",
         "requestBody": {
           "content": {
@@ -178,7 +178,7 @@
           "Ask"
         ],
         "summary": "Answer an authenticated question from owned document chunks",
-        "description": "Screens the question with the existing guardrails, optionally loads the most recent four complete turns of an owned conversation, rewrites follow-ups into a standalone retrieval query when history exists, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v1 grounded prompt with separate untrusted conversation context, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Conversation ID is optional; omit it to start a new conversation. Another user's or a nonexistent conversation returns 404. Both the question and final answer are persisted together only after generation succeeds.",
+        "description": "Screens the question with the existing guardrails, optionally loads the most recent four complete turns of an owned conversation, rewrites follow-ups into a standalone retrieval query when history exists, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v2 grounded prompt with isolated untrusted conversation context, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Conversation ID is optional; omit it to start a new conversation. Another user's or a nonexistent conversation returns 404. Both the question and final answer are persisted together only after generation succeeds.",
         "operationId": "ask_question_ask_post",
         "requestBody": {
           "content": {
@@ -1744,7 +1744,7 @@
             "title": "Prompt Version",
             "description": "Versioned grounded-answer prompt identifier.",
             "examples": [
-              "answer_v1"
+              "answer_v2"
             ]
           }
         },
@@ -1833,7 +1833,7 @@
             "title": "Prompt Version",
             "description": "Versioned grounded-answer prompt identifier.",
             "examples": [
-              "answer_v1"
+              "answer_v2"
             ]
           },
           "latency_ms": {
@@ -1859,7 +1859,7 @@
           "answer": "The TaskFlow launch is on December 20. [1]",
           "conversation_id": 12,
           "latency_ms": 123,
-          "prompt_version": "answer_v1",
+          "prompt_version": "answer_v2",
           "sources": [
             {
               "chunk_index": 0,
@@ -2301,7 +2301,7 @@
         "example": {
           "answer": "The TaskFlow launch is on December 20. [1]",
           "metadata": {
-            "prompt_version": "answer_v1"
+            "prompt_version": "answer_v2"
           },
           "question": "When is the TaskFlow launch?",
           "source_refs": [

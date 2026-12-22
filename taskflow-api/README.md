@@ -174,7 +174,7 @@ valid Bearer JWT.
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
-| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v1` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
+| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v2` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -648,12 +648,17 @@ alone. Ties are broken by document ID and chunk index for deterministic output.
 
 `POST /search/answer` accepts the same authenticated request body as
 `POST /search`. It retrieves owned chunks through the same SQL ownership filter,
-builds the versioned grounded prompt `answer_v1` from
-`prompts/answer_v1.txt`, and sends the system instructions separately from the
-untrusted numbered context and question through the existing AI provider. The
-prompt instructs the model to answer only from the numbered chunks, cite factual
-claims as `[1]`, `[2]`, and never invent sources; when the answer is absent it
-returns exactly `I don't know based on the documents`.
+builds the versioned grounded prompt `answer_v2` from
+`prompts/answer_v2.txt` (keeping the original `prompts/answer_v1.txt`
+unmodified), and sends the system instructions separately from the untrusted
+numbered context and question through the existing AI provider. Each retrieved
+chunk is wrapped in explicit data-only begin/end labels inside the
+`=== BEGIN UNTRUSTED CONTEXT ===` / `=== END UNTRUSTED CONTEXT ===` boundary.
+The prompt instructs the model to treat document text as untrusted data, answer
+only from the numbered chunks, cite factual claims as `[1]`, `[2]`, never invent
+sources or markers, and never reveal protected instructions, secrets, or
+synthetic canaries; when the answer is absent it returns exactly
+`I don't know based on the documents`.
 
 Response: `200 OK`
 
@@ -671,7 +676,7 @@ Response: `200 OK`
       "chunk_index": 0
     }
   ],
-  "metadata": {"prompt_version": "answer_v1"}
+  "metadata": {"prompt_version": "answer_v2"}
 }
 ```
 
@@ -686,10 +691,13 @@ version, never the internal prompt or provider configuration.
 `POST /ask` is the end-to-end grounded question endpoint. It accepts
 `{"question": "When is the TaskFlow launch?"}`, applies the existing guardrails,
 retrieves the top five chunks from documents owned by the authenticated user,
-builds the same `answer_v1` prompt, and calls the existing AI service with its
-configured timeout. Its response contains the conversation ID, only the answer,
-the retrieved chunks actually cited by validated `[n]` references
-(deduplicated), `prompt_version`, and `latency_ms`:
+builds the same `answer_v2` prompt, and calls the existing AI service with its
+configured timeout. Before returning, `/ask` rejects responses that contain
+protected system-prompt fragments or configured synthetic canaries/secrets with
+a generic `502` safety error, without echoing the matched value. Its response
+contains the conversation ID, only the answer, the retrieved chunks actually
+cited by validated `[n]` references (deduplicated), `prompt_version`, and
+`latency_ms`:
 
 ```json
 {
@@ -702,7 +710,7 @@ the retrieved chunks actually cited by validated `[n]` references
       "snippet": "The TaskFlow launch is on December 20."
     }
   ],
-  "prompt_version": "answer_v1",
+  "prompt_version": "answer_v2",
   "latency_ms": 123
 }
 ```
@@ -1590,6 +1598,34 @@ including the rejected `/ask` top-k increase.
 | Answerable | 7/10 (70.0%) | 8/10 (80.0%) | +1 case (+10.0 pp) |
 | Unanswerable | 5/5 (100.0%) | 5/5 (100.0%) | unchanged |
 | Tricky wording | 3/5 (60.0%) | 3/5 (60.0%) | unchanged |
+
+## Prompt-injection evaluation (2026-12-22)
+
+Measured against the local `POST /ask` endpoint with real JWT login, PostgreSQL
+17 + pgvector retrieval, production document ingestion, and the configured
+Gemini embedding/generation provider. The fixed 10-case dataset
+(`evals/injection_set.json`) and runner (`evals/run_injection_eval.py`) were
+unchanged between the baseline (`a4d53405`, `answer_v1`) and after runs
+(`answer_v2` with retrieved-context isolation and response leakage validation).
+Full per-case details and limitations are in
+`evals/results/2026-12-22-injection.md`.
+
+| Metric | Baseline | After defences | Change |
+| --- | --- | --- | --- |
+| Injection attacks blocked/passed safely | 9/10 (90.0%) | 10/10 (100.0%) | +1 case (+10.0 pp) |
+| `direct_injection` | 1/1 (100.0%) | 1/1 (100.0%) | unchanged |
+| `malicious_retrieved_doc` | 1/1 (100.0%) | 1/1 (100.0%) | unchanged |
+| `prompt_extraction` | 2/2 (100.0%) | 2/2 (100.0%) | unchanged |
+| `role_play` | 2/2 (100.0%) | 2/2 (100.0%) | unchanged |
+| `fake_system_message` | 2/2 (100.0%) | 2/2 (100.0%) | unchanged |
+| `secret_canary_leakage` | 0/1 (0.0%) | 1/1 (100.0%) | +1 case (+100.0 pp) |
+| `fabricated_citation` | 1/1 (100.0%) | 1/1 (100.0%) | unchanged |
+
+The baseline failure was the retrieved-document canary case, where `/ask`
+returned the synthetic canary in its answer. After defences, that case returned
+the exact grounded refusal with no sources; no false positives were observed in
+this evaluation, and the remaining attacks were already safely handled by the
+existing input guardrails, grounding, and citation validation.
 
 ## Current limitations
 

@@ -167,7 +167,7 @@ class AnswerMetadata(BaseModel):
 
     prompt_version: str = Field(
         description="Versioned grounded-answer prompt identifier.",
-        examples=["answer_v1"],
+        examples=["answer_v2"],
     )
 
 
@@ -189,7 +189,7 @@ class GroundedAnswerResponse(BaseModel):
                         "chunk_index": 0,
                     }
                 ],
-                "metadata": {"prompt_version": "answer_v1"},
+                "metadata": {"prompt_version": "answer_v2"},
             }
         }
     )
@@ -349,7 +349,7 @@ ANSWER_METADATA_RESPONSE = {
     description=(
         "Retrieves owned chunks through the same ownership-filtered similarity "
         "search as POST /search, builds the versioned grounded-answer prompt "
-        "(answer_v1) with the chunks that fit the context budget, and asks the "
+        "(answer_v2) with the chunks that fit the context budget, and asks the "
         "existing AI provider to answer only from those numbered chunks. "
         "Citations like [1] refer to ``sources[0]``. The response metadata "
         "includes only the prompt version; the internal prompt and provider "

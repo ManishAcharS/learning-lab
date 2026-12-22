@@ -86,7 +86,7 @@ class AskResponse(BaseModel):
                         "snippet": "The TaskFlow launch is on December 20.",
                     }
                 ],
-                "prompt_version": "answer_v1",
+                "prompt_version": "answer_v2",
                 "latency_ms": 123,
             }
         }
@@ -116,7 +116,7 @@ class AskResponse(BaseModel):
     )
     prompt_version: str = Field(
         description="Versioned grounded-answer prompt identifier.",
-        examples=["answer_v1"],
+        examples=["answer_v2"],
     )
     latency_ms: int = Field(
         ge=0,

@@ -209,6 +209,7 @@ class GroundedAnswer:
     answer: AIAnswer
     prompt_version: str
     included_chunks: tuple[Any, ...]
+    system_instruction: str = ""
 
 
 def _provider_schema(schema: Any) -> Any:
@@ -358,6 +359,7 @@ class AIService:
             answer=answer,
             prompt_version=built.version,
             included_chunks=built.included_chunks,
+            system_instruction=built.system_instruction,
         )
 
     async def rewrite_query(

@@ -282,7 +282,7 @@ def test_new_ask_creates_conversation_and_returns_id(
     assert isinstance(conversation_id, int) and conversation_id >= 1
     assert body["answer"] == "The TaskFlow launch is on December 20. [1]"
     assert body["sources"][0]["document_id"] == OWNER_DOCUMENT_ID
-    assert body["prompt_version"] == "answer_v1"
+    assert body["prompt_version"] == "answer_v2"
     assert body["latency_ms"] >= 0
 
     conversations, messages = stored_state(api_environment)
