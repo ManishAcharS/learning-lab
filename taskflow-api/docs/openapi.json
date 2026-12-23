@@ -2930,7 +2930,7 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "Question",
-            "description": "Grounded question, 1-2000 characters after trimming. It is screened by the input guardrails and answered only from the authenticated user's retrieved document chunks.",
+            "description": "Grounded question, 1-2000 characters after control-character sanitization and whitespace trimming. It is screened by the input guardrails and answered only from the authenticated user's retrieved document chunks.",
             "examples": [
               "When is the TaskFlow launch?"
             ]

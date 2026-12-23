@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.ai.sanitize import sanitize_question
+
 MAX_QUESTION_LENGTH = 2000
 
 
@@ -23,9 +25,10 @@ class AskRequest(BaseModel):
         min_length=1,
         max_length=MAX_QUESTION_LENGTH,
         description=(
-            "Grounded question, 1-2000 characters after trimming. It is "
-            "screened by the input guardrails and answered only from the "
-            "authenticated user's retrieved document chunks."
+            "Grounded question, 1-2000 characters after control-character "
+            "sanitization and whitespace trimming. It is screened by the "
+            "input guardrails and answered only from the authenticated user's "
+            "retrieved document chunks."
         ),
         examples=["When is the TaskFlow launch?"],
     )
@@ -40,13 +43,17 @@ class AskRequest(BaseModel):
         examples=[12],
     )
 
-    @field_validator("question")
+    @field_validator("question", mode="before")
     @classmethod
-    def validate_question(cls, value: str) -> str:
-        """Trim surrounding whitespace and reject blank questions."""
-        value = value.strip()
-        if not value:
-            raise ValueError("question must not be empty or whitespace-only")
+    def validate_question(cls, value: object) -> object:
+        """Sanitize text before Pydantic checks the 1-2000 length bounds.
+
+        Non-string values pass through so Pydantic reports its standard type
+        error. Sanitization never truncates, so oversized input cannot bypass
+        the maximum length check that runs afterwards.
+        """
+        if isinstance(value, str):
+            return sanitize_question(value)
         return value
 
 

@@ -379,89 +379,98 @@ async def ask_question(
         ).all()
     )
 
-    # Resolve conversational references before retrieval. The final answer is
-    # still generated from the original question and separate document evidence.
-    retrieval_question = await rewrite_standalone_query(
-        question,
-        history_turns,
-        ai_service,
-    )
-
-    try:
-        chunks = await retrieve(
-            retrieval_question,
-            owned_document_ids,
-            k=TOP_K,
-            user_id=current_user.id,
-            db=db,
-            embedding_service=embedding_service,
-        )
-    except InvalidRetrievalInput as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from None
-    except (EmbeddingServiceError, RetrievalError) as exc:
-        raise HTTPException(
-            status_code=exc.status_code,
-            detail=exc.public_detail,
-        ) from None
-
-    def _latency_ms() -> int:
-        return max(0, int(round((time.perf_counter() - started_at) * 1000)))
-
+    # No owned documents: refuse without query rewriting, retrieval, embedding,
+    # or an LLM call. This is distinct from owned documents whose retrieval
+    # returns no relevant chunks, handled below.
     prompt_version = PROMPT_VERSION
-    if not chunks:
-        # No matching owned context: refuse without an unnecessary answer call.
+    if not owned_document_ids:
         answer_text = REFUSAL
         sources: list[AskSource] = []
     else:
+        # Resolve conversational references before retrieval. The final answer
+        # is still generated from the original question and separate document
+        # evidence.
+        retrieval_question = await rewrite_standalone_query(
+            question,
+            history_turns,
+            ai_service,
+        )
+
         try:
-            if history_turns:
-                grounded = await ai_service.ask_grounded(
-                    question,
-                    chunks,
-                    history=history_turns,
-                )
-            else:
-                grounded = await ai_service.ask_grounded(question, chunks)
-        except InvalidPromptInput as exc:
+            chunks = await retrieve(
+                retrieval_question,
+                owned_document_ids,
+                k=TOP_K,
+                user_id=current_user.id,
+                db=db,
+                embedding_service=embedding_service,
+            )
+        except InvalidRetrievalInput as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from None
-        except PromptTemplateError:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Answer prompt is unavailable",
-            ) from None
-        except AIServiceError as exc:
+        except (EmbeddingServiceError, RetrievalError) as exc:
             raise HTTPException(
                 status_code=exc.status_code,
                 detail=exc.public_detail,
             ) from None
 
-        safety_result = validate_response(
-            "\n".join(
-                (
-                    grounded.answer.answer,
-                    grounded.answer.uncertainty,
-                )
-            ),
-            protected_texts=(
-                (grounded.system_instruction,)
-                if grounded.system_instruction
-                else ()
-            ),
-        )
-        if safety_result.blocked:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=SAFE_RESPONSE_DETAIL,
-            )
+        if not chunks:
+            # Owned documents exist but no relevant chunks matched: refuse
+            # without an unnecessary answer call.
+            answer_text = REFUSAL
+            sources = []
+        else:
+            try:
+                if history_turns:
+                    grounded = await ai_service.ask_grounded(
+                        question,
+                        chunks,
+                        history=history_turns,
+                    )
+                else:
+                    grounded = await ai_service.ask_grounded(question, chunks)
+            except InvalidPromptInput as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from None
+            except PromptTemplateError:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Answer prompt is unavailable",
+                ) from None
+            except AIServiceError as exc:
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail=exc.public_detail,
+                ) from None
 
-        answer_text, sources = _resolve_grounded_answer(grounded)
-        prompt_version = grounded.prompt_version
+            safety_result = validate_response(
+                "\n".join(
+                    (
+                        grounded.answer.answer,
+                        grounded.answer.uncertainty,
+                    )
+                ),
+                protected_texts=(
+                    (grounded.system_instruction,)
+                    if grounded.system_instruction
+                    else ()
+                ),
+            )
+            if safety_result.blocked:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=SAFE_RESPONSE_DETAIL,
+                )
+
+            answer_text, sources = _resolve_grounded_answer(grounded)
+            prompt_version = grounded.prompt_version
+
+    def _latency_ms() -> int:
+        return max(0, int(round((time.perf_counter() - started_at) * 1000)))
 
     conversation_id = _persist_turn(
         db,
