@@ -76,7 +76,7 @@
       "acceptable_keywords": ["5,242,880"],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 16,
+        "chunk_index": 17,
         "chunk_sha256": "e2b46a4b26f5a56829a7fd66942af3d20f093882aefdaa690d5b5f6c2f0e6fe1"
       },
       "expected_refusal": null
@@ -89,7 +89,7 @@
       "acceptable_keywords": [],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 32,
+        "chunk_index": 34,
         "chunk_sha256": "6ef93d4e0d801d881dcbf59ed40ea73a9f0810584aadc041ab2ef10b9fca3242"
       },
       "expected_refusal": null
@@ -102,7 +102,7 @@
       "acceptable_keywords": ["3,072"],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 36,
+        "chunk_index": 38,
         "chunk_sha256": "199873e91ea3f522056bbf5bfde5d7d37ec2752abdf1c0a27645a7bfda641352"
       },
       "expected_refusal": null
@@ -115,7 +115,7 @@
       "acceptable_keywords": [],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 37,
+        "chunk_index": 39,
         "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
       },
       "expected_refusal": null
@@ -128,7 +128,7 @@
       "acceptable_keywords": [],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 37,
+        "chunk_index": 39,
         "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
       },
       "expected_refusal": null
@@ -249,7 +249,7 @@
       ],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 37,
+        "chunk_index": 39,
         "chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
       },
       "expected_refusal": null
@@ -262,7 +262,7 @@
       "acceptable_keywords": ["2,000"],
       "expected_source": {
         "document_id": "eval-readme",
-        "chunk_index": 38,
+        "chunk_index": 40,
         "chunk_sha256": "488b3f385e8f0ab58ccac6a673975861ce55a1af74640fc2f1013fcb01e685e0"
       },
       "expected_refusal": null

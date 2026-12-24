@@ -60,49 +60,49 @@
       "id": "q05",
       "question": "What is TaskFlow's maximum upload size in bytes?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 16,
+      "expected_chunk_index": 17,
       "expected_chunk_sha256": "e2b46a4b26f5a56829a7fd66942af3d20f093882aefdaa690d5b5f6c2f0e6fe1"
     },
     {
       "id": "q06",
       "question": "Which Gemini model does TaskFlow use for document embeddings by default?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 32,
+      "expected_chunk_index": 34,
       "expected_chunk_sha256": "6ef93d4e0d801d881dcbf59ed40ea73a9f0810584aadc041ab2ef10b9fca3242"
     },
     {
       "id": "q07",
       "question": "How many dimensions do the default document embeddings have?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 36,
+      "expected_chunk_index": 38,
       "expected_chunk_sha256": "199873e91ea3f522056bbf5bfde5d7d37ec2752abdf1c0a27645a7bfda641352"
     },
     {
       "id": "q08",
       "question": "What pgvector index does migration 0004 create for the 3072-dimensional embeddings?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 37,
+      "expected_chunk_index": 39,
       "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
     },
     {
       "id": "q09",
       "question": "Which ingestion states can be stored on a document row?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 37,
+      "expected_chunk_index": 39,
       "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
     },
     {
       "id": "q10",
       "question": "Does TaskFlow use a separate database table for ingestion jobs?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 37,
+      "expected_chunk_index": 39,
       "expected_chunk_sha256": "cfce742e630ac185df100161b51aa344a01a8ff474871c02b680f08267e01745"
     },
     {
       "id": "q11",
       "question": "Why does the pgvector index use halfvec instead of the plain vector type?",
       "expected_document_id": "eval-readme",
-      "expected_chunk_index": 38,
+      "expected_chunk_index": 40,
       "expected_chunk_sha256": "488b3f385e8f0ab58ccac6a673975861ce55a1af74640fc2f1013fcb01e685e0"
     },
     {
