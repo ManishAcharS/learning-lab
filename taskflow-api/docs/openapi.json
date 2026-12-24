@@ -275,6 +275,68 @@
         ]
       }
     },
+    "/admin/usage": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Get daily LLM usage and estimated cost totals",
+        "description": "Admin-only daily aggregation of successful LLM calls recorded by /ask for the last N UTC calendar days (including today). Token sums and estimated cost cover rows with available provider metadata and configured model pricing; unavailable values are null rather than invented. Days with no calls are omitted.",
+        "operationId": "get_admin_usage_admin_usage_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "description": "Number of UTC calendar days to include (1-90).",
+              "default": 7,
+              "title": "Days"
+            },
+            "description": "Number of UTC calendar days to include (1-90)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUsageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token."
+          },
+          "403": {
+            "description": "Authenticated user is not an administrator.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Administrator access required"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "days must be an integer between 1 and 90."
+          },
+          "500": {
+            "description": "The usage aggregation query failed safely."
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -1737,6 +1799,30 @@
           "uncertainty": "Assumes the release window and owners are unchanged."
         }
       },
+      "AdminUsageResponse": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Days"
+          },
+          "daily": {
+            "items": {
+              "$ref": "#/components/schemas/DailyUsage"
+            },
+            "type": "array",
+            "title": "Daily"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "daily"
+        ],
+        "title": "AdminUsageResponse",
+        "description": "Daily usage totals for the requested lookback window."
+      },
       "AnswerMetadata": {
         "properties": {
           "prompt_version": {
@@ -2070,6 +2156,123 @@
           "created_at": "2026-11-28T10:20:00Z",
           "id": 7,
           "task_id": 42
+        }
+      },
+      "DailyUsage": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date",
+            "description": "UTC calendar date of the calls.",
+            "examples": [
+              "2026-12-24"
+            ]
+          },
+          "call_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Call Count",
+            "description": "Number of successful LLM calls recorded that day.",
+            "examples": [
+              3
+            ]
+          },
+          "prompt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Tokens",
+            "description": "Sum of provider-reported prompt tokens, or null when no call that day reported prompt token usage.",
+            "examples": [
+              1200
+            ]
+          },
+          "completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Tokens",
+            "description": "Sum of provider-reported completion tokens, or null when no call that day reported completion token usage.",
+            "examples": [
+              450
+            ]
+          },
+          "total_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens",
+            "description": "Sum of provider-reported total tokens, or null when no call that day reported total token usage.",
+            "examples": [
+              1650
+            ]
+          },
+          "estimated_cost": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost",
+            "description": "Sum of estimated costs for calls with both usage metadata and configured model pricing; null when unavailable.",
+            "examples": [
+              0.0003
+            ]
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "Currency of estimated_cost, or null when unavailable.",
+            "examples": [
+              "USD"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "call_count"
+        ],
+        "title": "DailyUsage",
+        "description": "One calendar day of aggregated LLM call usage.",
+        "example": {
+          "call_count": 3,
+          "completion_tokens": 450,
+          "currency": "USD",
+          "date": "2026-12-24",
+          "estimated_cost": 0.0003,
+          "prompt_tokens": 1200,
+          "total_tokens": 1650
         }
       },
       "DocumentIngestResponse": {
@@ -3027,6 +3230,10 @@
     {
       "name": "Ask",
       "description": "Authenticated grounded question answering over the caller's own retrieved document chunks with validated citations."
+    },
+    {
+      "name": "Admin",
+      "description": "Administrator-only operational reporting endpoints."
     }
   ]
 }

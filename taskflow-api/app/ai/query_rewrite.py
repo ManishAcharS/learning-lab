@@ -16,7 +16,7 @@ the user's original question and the retrieved document chunks.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from app.ai.prompting import (
@@ -24,6 +24,7 @@ from app.ai.prompting import (
     ConversationTurn,
     InvalidPromptInput,
 )
+from app.ai.usage import LLMCallMetrics
 from app.services.guardrails import GuardrailStatus, evaluate_input
 from observability import get_logger
 
@@ -68,6 +69,8 @@ async def rewrite_standalone_query(
     question: str,
     history: Sequence[ConversationTurn],
     ai_service: QueryRewriter,
+    *,
+    on_metrics: Callable[[LLMCallMetrics], None] | None = None,
 ) -> str:
     """Return a standalone retrieval query, falling back to ``question``.
 
@@ -86,7 +89,20 @@ async def rewrite_standalone_query(
         return original
 
     try:
-        rewritten = await ai_service.rewrite_query(original, safe_history)
+        rewrite_with_metrics = getattr(
+            ai_service,
+            "rewrite_query_with_metrics",
+            None,
+        )
+        if callable(rewrite_with_metrics):
+            rewritten, metrics = await rewrite_with_metrics(
+                original,
+                safe_history,
+            )
+            if metrics is not None and on_metrics is not None:
+                on_metrics(metrics)
+        else:
+            rewritten = await ai_service.rewrite_query(original, safe_history)
     except Exception:
         # Rewriting is best-effort. Do not leak provider details or content;
         # retrieval proceeds with the already-guardrailed original question.

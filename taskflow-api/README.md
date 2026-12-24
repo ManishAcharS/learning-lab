@@ -174,7 +174,9 @@ valid Bearer JWT.
 | `POST` | `/documents/upload` | Validate an authenticated `.txt`, `.md`, or `.pdf` upload up to 5 MiB, normalize it, and persist it as a `pending` document owned by the caller. | `200` |
 | `POST` | `/documents/{document_id}/ingest` | Queue background chunking, embedding, and storage for an owned document. Returns a unique `job_id` immediately. | `202` |
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
-| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v2` prompt. | `200` |\n| `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
+| `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v2` prompt. | `200` |
+| `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
+| `GET` | `/admin/usage` | Administrator-only daily LLM call counts, token totals, and estimated cost for the last `days` (default 7, valid 1-90) UTC days. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
 single-resource operations. A task that exists but belongs to another user
@@ -286,6 +288,22 @@ Configuration comes from the environment:
   returns `503` without constructing a client or making a provider call.
 - `GEMINI_MODEL` — optional Interactions API model name; defaults to
   `gemini-3.5-flash-lite`.
+- `TASKFLOW_LLM_PRICING` — optional JSON object mapping exact model names to
+  per-million-token prices used for `llm_calls.estimated_cost`:
+
+  ```json
+  {
+    "gemini-3.5-flash-lite": {
+      "input_price_per_million": "0.10",
+      "output_price_per_million": "0.40",
+      "currency": "USD"
+    }
+  }
+  ```
+
+  Rates are read from configuration, not hard-coded. If the variable is
+  missing, malformed, or has no entry for the called model, the call is still
+  recorded with tokens but `estimated_cost` and `currency` are `NULL`.
 
 For local `uvicorn` runs, the application loads `taskflow-api/.env` at startup,
 initializes the cached AI service immediately, and logs only
@@ -734,6 +752,51 @@ turn behind.
 Fabricated or out-of-range citations never create sources; an answer with no
 valid supporting source, or when no owned chunks are retrieved, returns exactly
 `I don't know based on the documents` with `sources: []`.
+
+### LLM usage and cost tracking
+
+Every successful provider LLM call made by `/ask` (including a follow-up query
+rewrite when history exists) inserts one row into `llm_calls` with the
+authenticated user ID, actual configured model name, measured latency, provider-
+reported prompt/completion/total token counts, and estimated cost. Retrieval and
+embedding calls are not recorded. If the provider response omits usage
+metadata, token fields remain `NULL`; token counts are never estimated locally.
+Cost uses configured per-million-token rates:
+
+`(prompt_tokens * input_price_per_million + completion_tokens * output_price_per_million) / 1_000_000`
+
+The calculation uses decimal arithmetic and is stored with numeric precision.
+Tracking failures are logged safely (outcome and exception type only) and never
+turn a successful `/ask` response into an error.
+
+`GET /admin/usage?days=7` is administrator-only. `days` must be an integer from
+`1` to `90` (default `7`); unauthenticated requests return `401`, authenticated
+non-admins return `403`, and invalid `days` values return `422`. Results are
+daily aggregates over the last `days` UTC calendar days, including today, built
+in the database. Days without calls are omitted, and missing token/cost values
+are returned as `null` instead of invented numbers:
+
+```json
+{
+  "days": 7,
+  "daily": [
+    {
+      "date": "2026-12-24",
+      "call_count": 2,
+      "prompt_tokens": 150,
+      "completion_tokens": 75,
+      "total_tokens": 225,
+      "estimated_cost": 0.0003,
+      "currency": "USD"
+    }
+  ]
+}
+```
+
+Administrators are marked with `users.is_admin = true` (default `false` for new
+registrations); there is no self-service endpoint for elevating a user. Set the
+flag directly in the database for an existing trusted account, and run
+`alembic upgrade head` to apply migration `0007_add_llm_calls`.
 
 Docker Compose uses `pgvector/pgvector:pg17`, runs `alembic upgrade head` before
 starting the API, and therefore has the extension available on a fresh volume.
@@ -1496,6 +1559,7 @@ applies forward migrations; it never resets the database or drops tables.
 | `TASKFLOW_LOG_LEVEL` | Optional, default `INFO` | Application log level for request and error records. |
 | `GEMINI_API_KEY` | Set as a secret when enabling AI; leave unset to disable `/ai/ask` | Google AI Studio credential. Blank or missing returns `503` without a provider call. |
 | `GEMINI_MODEL` | Optional, default `gemini-3.5-flash-lite` | Gemini Interactions API model used by `/ai/ask`. |
+| `TASKFLOW_LLM_PRICING` | Optional JSON object keyed by model name | Per-million-token input/output rates and currency for estimated `/ask` cost. Leave unset to record `NULL` cost. |
 | `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
 | `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
 
@@ -1629,9 +1693,15 @@ existing input guardrails, grounding, and citation validation.
 
 ## Current limitations
 
-- **Authentication required; no roles or admin features.** Task routes are
-  restricted to the authenticated owner. Existing tasks cannot be assigned an
-  owner automatically.
+- **Authentication required; minimal admin flag only.** Task routes are
+  restricted to the authenticated owner. `GET /admin/usage` requires
+  `users.is_admin`; there is no admin management UI or role hierarchy. Existing
+  tasks cannot be assigned an owner automatically.
+- **Usage cost is an estimate and may be unavailable.** Tokens come only from
+  provider response metadata, and cost is only calculated for models present in
+  `TASKFLOW_LLM_PRICING`. Daily aggregates do not convert between currencies or
+  include retrieval/embedding calls; days with mixed currencies report one
+  currency value rather than a converted total.
 - **Schema changes require Alembic.** Startup `create_all()` only creates missing
   tables; run `alembic upgrade head` for versioned schema changes.
 - **SQLite locally; PostgreSQL in Docker and Render.** The default local database

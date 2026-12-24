@@ -48,6 +48,7 @@ from app.ai.retrieval import (
     retrieve,
 )
 from app.ai.safety import SAFE_RESPONSE_DETAIL, validate_response
+from app.ai.usage import LLMCallMetrics, record_llm_call
 from app.schemas.ask import AskRequest, AskResponse, AskSource
 from app.services.guardrails import (
     GuardrailStatus,
@@ -60,7 +61,9 @@ from embedding_service import (
     get_embedding_service,
 )
 from models import Conversation, Document, Message, User
+from observability import get_logger
 
+logger = get_logger()
 router = APIRouter()
 
 CurrentUser = Annotated[User, Depends(get_current_active_user)]
@@ -75,6 +78,33 @@ CONVERSATION_SAVE_FAILED_DETAIL = "Conversation could not be saved"
 
 # The prompt numbers included chunks contiguously as [1], [2], ...
 _CITATION_PATTERN = re.compile(r"\[(\d+)\]")
+
+
+def _record_llm_call_safely(
+    db: Session,
+    *,
+    user_id: int,
+    metrics: LLMCallMetrics | None,
+) -> None:
+    """Persist one usage row without ever failing the successful AI response.
+
+    Only safe metadata (outcome and exception type) is logged; prompts,
+    answers, and provider payloads are never logged here.
+    """
+    if metrics is None:
+        return
+    try:
+        record_llm_call(db, user_id=user_id, metrics=metrics)
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning(
+            "llm_usage.tracking_failed outcome=skipped error_type=%s",
+            type(exc).__name__,
+            extra={"usage_tracking_outcome": "skipped"},
+        )
 
 
 def _is_refusal(answer: str) -> bool:
@@ -390,11 +420,19 @@ async def ask_question(
         # Resolve conversational references before retrieval. The final answer
         # is still generated from the original question and separate document
         # evidence.
+        rewrite_metrics: list[LLMCallMetrics] = []
         retrieval_question = await rewrite_standalone_query(
             question,
             history_turns,
             ai_service,
+            on_metrics=rewrite_metrics.append,
         )
+        for metrics in rewrite_metrics:
+            _record_llm_call_safely(
+                db,
+                user_id=current_user.id,
+                metrics=metrics,
+            )
 
         try:
             chunks = await retrieve(
@@ -422,6 +460,7 @@ async def ask_question(
             answer_text = REFUSAL
             sources = []
         else:
+            answer_started_at = time.perf_counter()
             try:
                 if history_turns:
                     grounded = await ai_service.ask_grounded(
@@ -446,6 +485,25 @@ async def ask_question(
                     status_code=exc.status_code,
                     detail=exc.public_detail,
                 ) from None
+
+            metrics = getattr(grounded, "metrics", None)
+            if not isinstance(metrics, LLMCallMetrics):
+                metrics = LLMCallMetrics(
+                    model_name=getattr(ai_service, "model", None) or "unknown",
+                    latency_ms=max(
+                        0,
+                        int(
+                            round(
+                                (time.perf_counter() - answer_started_at) * 1000
+                            )
+                        ),
+                    ),
+                )
+            _record_llm_call_safely(
+                db,
+                user_id=current_user.id,
+                metrics=metrics,
+            )
 
             safety_result = validate_response(
                 "\n".join(

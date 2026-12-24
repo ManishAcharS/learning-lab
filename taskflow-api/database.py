@@ -161,6 +161,7 @@ def init_db() -> None:
         Conversation,
         Document,
         DocumentChunk,
+        LlmCall,
         Message,
         Task,
         User,

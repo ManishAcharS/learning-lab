@@ -17,6 +17,7 @@ from models import (  # noqa: F401  (register tables on Base.metadata)
     Conversation,
     Document,
     DocumentChunk,
+    LlmCall,
     Message,
     Task,
     User,

@@ -111,3 +111,22 @@ def get_current_active_user(
         raise _unauthorized()
 
     return user
+
+
+ADMIN_REQUIRED_DETAIL = "Administrator access required"
+
+
+def get_current_admin_user(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> User:
+    """Return the authenticated user only when marked as an administrator.
+
+    Authentication runs first, so unauthenticated callers receive 401. An
+    authenticated non-admin receives 403 without revealing admin-only data.
+    """
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ADMIN_REQUIRED_DETAIL,
+        )
+    return current_user

@@ -93,6 +93,34 @@ def upgrade_and_downgrade_sqlite(monkeypatch, tmp_path):
         assert {
             index["name"] for index in inspector.get_indexes("conversations")
         } >= {"ix_conversations_user_id"}
+        assert "llm_calls" in tables
+        user_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("users")
+        }
+        assert "is_admin" in user_columns
+        assert user_columns["is_admin"]["nullable"] is False
+        llm_call_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("llm_calls")
+        }
+        assert {
+            "id",
+            "user_id",
+            "model_name",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "latency_ms",
+            "estimated_cost",
+            "currency",
+            "created_at",
+        } <= set(llm_call_columns)
+        assert llm_call_columns["latency_ms"]["nullable"] is False
+        assert llm_call_columns["estimated_cost"]["nullable"] is True
+        assert {
+            index["name"] for index in inspector.get_indexes("llm_calls")
+        } >= {"ix_llm_calls_user_id", "ix_llm_calls_created_at"}
     finally:
         engine.dispose()
 
@@ -102,6 +130,10 @@ def upgrade_and_downgrade_sqlite(monkeypatch, tmp_path):
     try:
         remaining = set(inspect(engine).get_table_names())
         assert not ((NEW_TABLES | CONVERSATION_TABLES) & remaining)
+        assert "llm_calls" not in remaining
+        assert "is_admin" not in {
+            column["name"] for column in inspect(engine).get_columns("users")
+        }
         assert "tasks" in remaining
     finally:
         engine.dispose()
@@ -140,6 +172,7 @@ def test_postgresql_offline_migration_sql_enables_pgvector_and_hnsw(monkeypatch)
     assert "halfvec_cosine_ops" in sql
     assert "CREATE TABLE conversations" in sql
     assert "CREATE TABLE messages" in sql
+    assert "CREATE TABLE llm_calls" in sql
 
 
 def test_postgresql_migration_upgrade_and_downgrade(monkeypatch):

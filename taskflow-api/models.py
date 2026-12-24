@@ -87,6 +87,12 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_admin: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         nullable=False,
@@ -253,3 +259,4 @@ class DocumentChunk(Base):
 # tables and are registered whenever ``models`` is imported (app startup,
 # Alembic, and tests).
 from app.models.conversation import Conversation, Message  # noqa: E402,F401
+from app.models.llm_call import LlmCall  # noqa: E402,F401
