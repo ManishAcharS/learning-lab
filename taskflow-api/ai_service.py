@@ -19,12 +19,15 @@ Prompts, answers, API keys, and raw provider responses are never logged.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -34,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from app.ai.prompting import (
     DEFAULT_TOKEN_BUDGET,
+    STREAM_PROMPT_VERSION,
     ConversationTurn,
     SuppliedChunk,
     build_grounded_prompt,
@@ -271,6 +275,211 @@ def _parse_answer(text: str) -> AIAnswer:
         raise AIStructuredOutputError() from None
 
 
+def _event_field(event: Any, field: str) -> Any:
+    """Read one field from an SDK event object or a plain mapping."""
+    if isinstance(event, Mapping):
+        return event.get(field)
+    return getattr(event, field, None)
+
+
+def _stream_event_type(event: Any) -> str | None:
+    """Return the provider streaming event discriminator when present."""
+    if isinstance(event, str):
+        return "text"
+    value = _event_field(event, "event_type")
+    return value if isinstance(value, str) else None
+
+
+def _extract_stream_text(event: Any) -> str | None:
+    """Extract one text delta, ignoring non-text stream events safely."""
+    if isinstance(event, str):
+        return event or None
+    if _stream_event_type(event) != "step.delta":
+        return None
+    delta = _event_field(event, "delta")
+    if delta is None:
+        return None
+    delta_type = _event_field(delta, "type")
+    if delta_type is not None and delta_type != "text":
+        return None
+    text = _event_field(delta, "text")
+    if not isinstance(text, str) or not text:
+        return None
+    return text
+
+
+def _extract_stream_usage(event: Any) -> Any:
+    """Return provider usage metadata carried by a streaming event."""
+    usage = _event_field(event, "usage")
+    if usage is not None:
+        return usage
+    step_usage = _event_field(event, "step_usage")
+    if step_usage is not None:
+        return step_usage
+    interaction = _event_field(event, "interaction")
+    if interaction is None:
+        return None
+    return _event_field(interaction, "usage")
+
+
+def _extract_stream_status(event: Any) -> str | None:
+    """Return the interaction status carried by a lifecycle event."""
+    interaction = _event_field(event, "interaction")
+    if interaction is not None:
+        status = _event_field(interaction, "status")
+        if isinstance(status, str):
+            return status
+    status = _event_field(event, "status")
+    return status if isinstance(status, str) else None
+
+
+class GroundedStream:
+    """One grounded provider call streamed as text deltas.
+
+    The route owns closing this object when a client disconnects. The provider
+    stream is always closed in a ``finally`` block, and safe call metrics become
+    available only after the stream completes without error.
+    """
+
+    def __init__(
+        self,
+        *,
+        service: AIService,
+        provider_stream: Any,
+        started_at: float,
+        prompt_version: str,
+        included_chunks: tuple[Any, ...],
+        system_instruction: str,
+    ) -> None:
+        self._service = service
+        self._provider_stream = provider_stream
+        self._started_at = started_at
+        self.prompt_version = prompt_version
+        self.included_chunks = included_chunks
+        self.system_instruction = system_instruction
+        self._usage: Any = None
+        self._closed = False
+        self._metrics: LLMCallMetrics | None = None
+
+    @property
+    def metrics(self) -> LLMCallMetrics | None:
+        """Metrics for the completed provider call, or ``None``."""
+        return self._metrics
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[str]:
+        saw_text = False
+        try:
+            async for event in self._provider_stream:
+                event_type = _stream_event_type(event)
+                if event_type == "error":
+                    self._service._log_failure(
+                        "provider_error",
+                        self._started_at,
+                    )
+                    raise AIProviderUnavailable()
+
+                usage = _extract_stream_usage(event)
+                if usage is not None:
+                    self._usage = usage
+
+                if event_type == "step.delta":
+                    text = _extract_stream_text(event)
+                    if text is not None:
+                        saw_text = True
+                        yield text
+                    continue
+                if event_type in {
+                    "interaction.completed",
+                    "interaction.status_update",
+                }:
+                    status = _extract_stream_status(event)
+                    if status in {
+                        "failed",
+                        "cancelled",
+                        "budget_exceeded",
+                    }:
+                        self._service._log_failure(
+                            "provider_error",
+                            self._started_at,
+                        )
+                        raise AIProviderUnavailable()
+
+            if not saw_text:
+                self._service._log_failure(
+                    "invalid_response",
+                    self._started_at,
+                )
+                raise AIProviderResponseError()
+
+            latency_ms = max(
+                0,
+                int(round((time.perf_counter() - self._started_at) * 1000)),
+            )
+            if self._usage is not None:
+                (
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                ) = extract_token_usage(SimpleNamespace(usage=self._usage))
+            else:
+                prompt_tokens = completion_tokens = total_tokens = None
+            self._metrics = LLMCallMetrics(
+                model_name=self._service.model,
+                latency_ms=latency_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+            )
+            logger.info(
+                "ai.request completed request_id=%s model=%s duration_ms=%s",
+                current_request_id() or "-",
+                self._service.model,
+                latency_ms,
+                extra={
+                    "ai_model": self._service.model,
+                    "ai_outcome": "completed",
+                },
+            )
+        except asyncio.CancelledError:
+            raise
+        except GeneratorExit:
+            raise
+        except AIServiceError:
+            raise
+        except Exception as exc:
+            raise self._service._map_provider_error(
+                exc,
+                self._started_at,
+            ) from None
+        finally:
+            await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the provider stream at most once, online or on disconnect."""
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._provider_stream, "aclose", None)
+        if not callable(close):
+            close = getattr(self._provider_stream, "close", None)
+        if not callable(close):
+            return
+        try:
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "ai.stream.close_failed error_type=%s",
+                type(exc).__name__,
+            )
+
+
 class AIService:
     """Thin, reusable wrapper around the Gemini Interactions API."""
 
@@ -363,6 +572,60 @@ class AIService:
             included_chunks=built.included_chunks,
             system_instruction=built.system_instruction,
             metrics=metrics,
+        )
+
+    async def ask_grounded_stream(
+        self,
+        question: str,
+        chunks: Iterable[SuppliedChunk],
+        *,
+        token_budget: int = DEFAULT_TOKEN_BUDGET,
+        history: Iterable[ConversationTurn] | None = None,
+    ) -> GroundedStream:
+        """Start one grounded streaming provider call.
+
+        The same versioned prompt construction, chunk budgeting, instruction
+        separation, and configured client are reused. The streaming template
+        requests plain Markdown with ``[n]`` citations instead of the JSON
+        document used by the non-streaming route, so provider text deltas can be
+        forwarded without exposing a JSON wrapper. Callers must close the
+        returned stream when the client disconnects.
+        """
+        built = build_grounded_prompt(
+            question,
+            chunks,
+            token_budget,
+            version=STREAM_PROMPT_VERSION,
+            history=history,
+        )
+        client = self._get_client()
+        started_at = time.perf_counter()
+
+        try:
+            provider_stream = await client.aio.interactions.create(
+                model=self._model,
+                system_instruction=built.system_instruction,
+                input=built.user_input,
+                generation_config={"max_output_tokens": AI_MAX_OUTPUT_TOKENS},
+                store=False,
+                stream=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._map_provider_error(exc, started_at) from None
+
+        if not hasattr(provider_stream, "__aiter__"):
+            self._log_failure("invalid_response", started_at)
+            raise AIProviderResponseError()
+
+        return GroundedStream(
+            service=self,
+            provider_stream=provider_stream,
+            started_at=started_at,
+            prompt_version=built.version,
+            included_chunks=built.included_chunks,
+            system_instruction=built.system_instruction,
         )
 
     async def rewrite_query(
@@ -513,6 +776,50 @@ class AIService:
             extra={"ai_model": self._model, "ai_outcome": "completed"},
         )
         return answer, metrics
+
+    def _map_provider_error(
+        self,
+        exc: BaseException,
+        started_at: float,
+    ) -> AIServiceError:
+        """Map a provider exception to one safe domain error and log it."""
+        if isinstance(exc, AIServiceError):
+            return exc
+        if isinstance(
+            exc,
+            (httpx2.TimeoutException, interaction_errors.APITimeoutError),
+        ):
+            self._log_failure("timeout", started_at)
+            return AIProviderTimeout()
+        if isinstance(
+            exc,
+            (httpx2.ConnectError, interaction_errors.APIConnectionError),
+        ):
+            self._log_failure("connection", started_at)
+            return AIProviderUnavailable()
+        if isinstance(
+            exc,
+            (
+                interaction_errors.AuthenticationError,
+                interaction_errors.PermissionDeniedError,
+            ),
+        ):
+            self._log_failure("authentication", started_at, exc)
+            return AIProviderAuthenticationFailed()
+        if isinstance(exc, interaction_errors.RateLimitError):
+            self._log_failure("rate_limit", started_at, exc)
+            return AIProviderRateLimited()
+        if isinstance(exc, interaction_errors.APIResponseValidationError):
+            self._log_failure("invalid_response", started_at, exc)
+            return AIProviderResponseError()
+        if isinstance(exc, interaction_errors.APIStatusError):
+            self._log_failure("provider_status", started_at, exc)
+            return AIProviderUnavailable()
+        if isinstance(exc, interaction_errors.APIError):
+            self._log_failure("provider_error", started_at, exc)
+            return AIProviderUnavailable()
+        self._log_failure("provider_error", started_at, exc)
+        return AIProviderUnavailable()
 
     def _log_failure(
         self,

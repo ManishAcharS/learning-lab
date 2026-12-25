@@ -46,6 +46,7 @@ from app.ai.ingest import (
 )
 from app.api.admin_usage import router as admin_usage_router
 from app.api.ask import router as ask_router
+from app.api.ask_stream import router as ask_stream_router
 from app.api.search import router as search_router
 from app.services.guardrails import GuardrailStatus, evaluate_input
 from database import (
@@ -211,6 +212,7 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 # error conventions.
 app.include_router(search_router)
 app.include_router(ask_router)
+app.include_router(ask_stream_router)
 app.include_router(admin_usage_router)
 
 logger = get_logger()

@@ -41,6 +41,7 @@ from app.ai.safety import (
 )
 
 PROMPT_VERSION = "answer_v2"
+STREAM_PROMPT_VERSION = "answer_stream_v1"
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 DEFAULT_TOKEN_BUDGET = 2048
 MAX_CONVERSATION_TURNS = 4

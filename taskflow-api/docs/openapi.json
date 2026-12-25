@@ -275,6 +275,113 @@
         ]
       }
     },
+    "/ask/stream": {
+      "post": {
+        "tags": [
+          "Ask"
+        ],
+        "summary": "Stream an authenticated grounded answer as server-sent events",
+        "description": "Reuses the /ask input guardrails, owned-conversation lookup and four-turn history, best-effort follow-up query rewriting, owned pgvector retrieval, grounded prompt construction, citation validation, and response safety checks. The provider call is streamed as SSE events in order: repeated `token` events with `{\"text\": \"...\"}`, one `sources` event with `{\"sources\": [...]}`, then one `done` event with `{}`. Fabricated or out-of-range citation markers are removed before tokens are sent, and only chunks actually supplied to the model can become sources. A mid-stream failure emits one safe `error` event and closes cleanly. The conversation turn is persisted only after the provider stream completes successfully; disconnecting closes the provider stream and persists nothing.",
+        "operationId": "ask_question_stream_ask_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/app__schemas__ask__AskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Server-sent events: token events, then sources, then done.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "event: token\ndata: {\"text\":\"The launch is December 20. [1]\"}\n\nevent: sources\ndata: {\"sources\":[{\"document_id\":\"4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c\",\"chunk_index\":0,\"snippet\":\"The TaskFlow launch is on December 20.\"}]}\n\nevent: done\ndata: {}\n\n"
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested conversation does not exist or belongs to another user.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Conversation not found"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The question failed validation or an input guardrail."
+          },
+          "429": {
+            "description": "The AI provider rate limit was reached.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service rate limit exceeded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The question embedding or grounded prompt failed."
+          },
+          "502": {
+            "description": "The embedding or AI provider failed safely.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The configured database is not PostgreSQL with pgvector. Similarity search does not run on SQLite.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Similarity search requires PostgreSQL with pgvector"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The AI provider did not answer within its timeout.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "AI service timed out"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/admin/usage": {
       "get": {
         "tags": [

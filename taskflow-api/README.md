@@ -176,6 +176,7 @@ valid Bearer JWT.
 | `POST` | `/search` | Rank the authenticated user's document chunks against a question with pgvector cosine similarity. Ownership is enforced in SQL; document IDs are only a filter. | `200` |
 | `POST` | `/search/answer` | Retrieve owned chunks and return a grounded, cited answer built from the versioned `answer_v2` prompt. | `200` |
 | `POST` | `/ask` | Retrieve the top five owned document chunks for a question, optionally continue an owned conversation with four-turn memory and follow-up query rewriting, and return a grounded answer with only validated, cited sources. | `200` |
+| `POST` | `/ask/stream` | Run the same grounded `/ask` pipeline and stream the answer as server-sent events (`token`, then `sources`, then `done`). | `200` |
 | `GET` | `/admin/usage` | Administrator-only daily LLM call counts, token totals, and estimated cost for the last `days` (default 7, valid 1-90) UTC days. | `200` |
 
 Ownership is enforced in SQL for listing and by an explicit owner comparison for
@@ -753,12 +754,47 @@ Fabricated or out-of-range citations never create sources; an answer with no
 valid supporting source, or when no owned chunks are retrieved, returns exactly
 `I don't know based on the documents` with `sources: []`.
 
+`POST /ask/stream` accepts the same request body and authentication, and reuses
+the same guardrails, owned-conversation history, follow-up query rewriting,
+owned-chunk retrieval, citation validation, safety checks, and persistence. It
+uses the configured AI provider's streaming call with the versioned
+`answer_stream_v1` prompt, which asks for plain Markdown with `[n]` citations
+instead of JSON. The response has media type `text/event-stream` and emits
+events in this order:
+
+```text
+event: token
+data: {"text":"The TaskFlow launch is on December 20. "}
+
+event: token
+data: {"text":"[1]"}
+
+event: sources
+data: {"sources":[{"document_id":"4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c","chunk_index":0,"snippet":"The TaskFlow launch is on December 20."}]}
+
+event: done
+data: {}
+```
+
+Fabricated or out-of-range citation markers are filtered before tokens are
+sent, and only chunks actually supplied to the model can appear in `sources`.
+A mid-stream provider, safety, or persistence failure emits one safe
+`event: error` with `{"detail": "..."}` and closes the stream without persisting
+the turn. If the client disconnects, the provider stream is closed and the turn
+is not persisted. The completed turn is saved only after the provider stream
+finishes successfully. A streaming request with no owned documents or no
+retrieved chunks emits the exact refusal as one `token` event, then empty
+`sources`, then `done`. Successful streaming provider calls record one LLM
+usage row like `/ask`, including reported token counts, cost when configured,
+and latency.
+
 ### LLM usage and cost tracking
 
-Every successful provider LLM call made by `/ask` (including a follow-up query
-rewrite when history exists) inserts one row into `llm_calls` with the
-authenticated user ID, actual configured model name, measured latency, provider-
-reported prompt/completion/total token counts, and estimated cost. Retrieval and
+Every successful provider LLM call made by `/ask` or `/ask/stream` (including a
+follow-up query rewrite when history exists) inserts one row into `llm_calls`
+with the authenticated user ID, actual configured model name, measured latency,
+provider-reported prompt/completion/total token counts, and estimated cost.
+Retrieval and
 embedding calls are not recorded. If the provider response omits usage
 metadata, token fields remain `NULL`; token counts are never estimated locally.
 Cost uses configured per-million-token rates:
