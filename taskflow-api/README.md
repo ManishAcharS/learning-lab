@@ -754,6 +754,10 @@ Fabricated or out-of-range citations never create sources; an answer with no
 valid supporting source, or when no owned chunks are retrieved, returns exactly
 `I don't know based on the documents` with `sources: []`.
 
+See [docs/rag-architecture.md](docs/rag-architecture.md) for the implemented
+upload-to-answer stages, exact configuration values, ownership and citation
+boundaries, security controls, and evaluation commands.
+
 `POST /ask/stream` accepts the same request body and authentication, and reuses
 the same guardrails, owned-conversation history, follow-up query rewriting,
 owned-chunk retrieval, citation validation, safety checks, and persistence. It
@@ -866,7 +870,8 @@ The response contains a generated (non-persisted) `id`, the safe `filename`,
 `size_bytes`, the PDF `page_count` when applicable, and `text` with the
 normalized content. `warnings` explains partial PDFs. Uploaded text is treated
 as untrusted: it is returned only as JSON to the authenticated uploader, is
-never rendered as HTML, and is never stored. Internal paths are never returned.
+never rendered as HTML, and is stored only as the owner's pending document text
+for later ingestion. Internal paths are never returned.
 
 Expected errors use the existing `{"detail": "..."}` shape:
 
@@ -880,7 +885,8 @@ Expected errors use the existing `{"detail": "..."}` shape:
 
 ### Browser UI
 
-The same FastAPI process serves a self-contained browser client at `/`:
+The same FastAPI process serves two browser clients. The legacy single-page
+client is available at `/`:
 
 - `static/index.html` — the single-page layout for authentication, tasks, and chat.
 - `static/styles.css` — the responsive visual system.
@@ -916,6 +922,35 @@ sidebar states this explicitly.
 Start the API with the command in [Running the API locally](#running-the-api-locally),
 then open <http://127.0.0.1:8000/>. Create an account in the UI, sign in, and ask
 the assistant a question. `/docs` and `/openapi.json` continue to work.
+
+### Streaming chat UI (`/frontend/`)
+
+The chat-focused client is served by the same FastAPI process at
+<http://127.0.0.1:8000/frontend/>:
+
+- `frontend/index.html` — sign-in and chat workspace.
+- `frontend/style.css` — responsive light/dark visual system.
+- `frontend/app.js` — authentication, document upload and indexing, SSE
+  streaming, citation panels, and safe DOM rendering.
+
+The client signs in through `POST /auth/login`, stores the JWT only in the
+tab's `sessionStorage`, and uploads a `.txt`, `.md`, or `.pdf` file through
+`POST /documents/upload` followed by `POST /documents/{document_id}/ingest`.
+Questions post `{question}` to `POST /ask/stream`, render streamed tokens, and
+list returned sources as numbered citation buttons that expand the retrieved
+snippet. Untrusted answer and source text is inserted with DOM text nodes, not
+`innerHTML`. The client does not send a `conversation_id` because the stream's
+`done` event does not return a conversation ID. The legacy `/` and `/static/*`
+routes remain unchanged.
+
+Real document Q&A requires PostgreSQL with pgvector (for example, the Docker
+Compose stack); on SQLite the retrieval routes return their documented `503`.
+
+![TaskFlow streaming chat UI demo](docs/demo.gif)
+
+The recording is a real browser session against the local application: sign
+in, ask a question grounded in an uploaded document, stream the answer, and
+expand the cited source.
 
 ### Validation rules
 
@@ -1278,7 +1313,11 @@ taskflow-api/
 |-- app/ai/retrieval.py         # pgvector cosine search with SQL ownership filter
 |-- app/api/search.py           # Authenticated POST /search router
 |-- document_uploads.py         # Upload validation, safe names, bounded reads
-|-- static/                      # Browser UI served at / and /static
+|-- static/                      # Legacy browser UI served at / and /static
+|-- frontend/                    # Streaming chat UI served at /frontend/
+|-- prompts/                     # Versioned grounded-answer prompt templates
+|-- evals/                       # Retrieval, answer, and injection evaluation runners
+|-- docs/                        # Architecture, demo recording, OpenAPI, reports
 |-- alembic.ini                 # Alembic configuration
 |-- alembic/versions/           # Baseline through ownership/ingestion-job revisions
 |-- scripts/smoke_test.py       # Live production smoke test
@@ -1335,6 +1374,21 @@ or newer; the Docker image uses Python 3.12.
 
 On macOS or Linux, activate the environment with
 `source .venv/bin/activate` instead.
+
+For a clean local checkout, the commands above need no `.env`, database server,
+or API key: the tests use isolated temporary SQLite databases and injected AI
+fakes. To run the API, copy `.env.example` to `.env` and replace
+`TASKFLOW_JWT_SECRET` with a long random value (and set `GEMINI_API_KEY` for
+real Gemini calls):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+On macOS or Linux use `cp .env.example .env` instead. For a complete local RAG
+stack with PostgreSQL 17 and pgvector, set `POSTGRES_PASSWORD` in `.env` and
+run `docker compose up --build` from `taskflow-api`; the Compose API service
+applies all Alembic migrations before serving.
 
 ### Offline AI tests
 
@@ -1492,7 +1546,10 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 560 tests. Each test creates a fresh SQLite file
+The suite currently contains 846 tests. On a clean checkout with no `.env` or
+live PostgreSQL URL, the default offline run passed 835 and skipped 11 (one
+test requires a local `taskflow.db`, and ten are optional live-PostgreSQL
+tests). Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
 a `get_db` dependency override. Task API tests seed three known tasks owned by a
 temporary test user and authenticate with that user's signed JWT. The
@@ -1539,8 +1596,9 @@ generic `500` responses, and the absence of leaked internals.
 
 ## Running the API locally
 
+From the `taskflow-api` directory, after creating `.env` from `.env.example`:
+
 ```powershell
-Set-Location "C:\Users\2026\Documents\Classroom\GitHub\learning-lab\taskflow-api"
 .\.venv\Scripts\python.exe -m uvicorn main:app --reload --reload-include .env
 ```
 
@@ -1553,8 +1611,22 @@ take precedence over `.env`.
 The signing key has no fallback, so login fails with `500` if
 `TASKFLOW_JWT_SECRET` is unset. On startup, missing tables are created in the
 selected database (`taskflow.db` by default). Then open
-<http://127.0.0.1:8000/> to use the browser UI, <http://127.0.0.1:8000/docs> for
-the interactive API reference, or use the complete PowerShell examples above.
+<http://127.0.0.1:8000/> for the legacy browser UI,
+<http://127.0.0.1:8000/frontend/> for the streaming chat UI,
+<http://127.0.0.1:8000/docs> for the interactive API reference, or use the
+complete PowerShell examples above.
+
+The default local SQLite database supports task CRUD, uploads, and the legacy
+UI, but real retrieval and grounded `/ask` answers require PostgreSQL with
+pgvector. For that local stack, set `POSTGRES_PASSWORD` (and normally
+`TASKFLOW_JWT_SECRET` and `GEMINI_API_KEY`) in `.env`, then run:
+
+```powershell
+docker compose up --build
+```
+
+Compose starts `pgvector/pgvector:pg17`, applies `alembic upgrade head`, and
+serves the API and both UIs at <http://127.0.0.1:8000/>.
 
 ## Production deployment on Render
 
@@ -1684,10 +1756,14 @@ does not replace a real PostgreSQL deployment test.
 Measured against the real local `POST /ask` endpoint and PostgreSQL 17 +
 pgvector retrieval with the real embedding and generation providers. The
 retrieval baseline was recorded after seeding the committed 4-document corpus;
-the answer baseline is from `evals/results/2026-12-19.md`. The before/after
+the answer baseline is in
+[`evals/results/2026-12-19.md`](evals/results/2026-12-19.md). The before/after
 values below compare the fixed baseline with the kept hybrid-retrieval change.
-See `evals/results/2026-12-19-after.md` for the controlled experiments,
-including the rejected `/ask` top-k increase.
+See [`evals/results/2026-12-19-after.md`](evals/results/2026-12-19-after.md) for
+the controlled experiments, including the rejected `/ask` top-k increase. These
+answer runs used `answer_v1`, before the later `answer_v2` and injection
+defenses. Evaluation commands are documented in
+[docs/rag-architecture.md](docs/rag-architecture.md#evaluation).
 
 | Metric | Baseline | After hybrid retrieval | Change |
 | --- | --- | --- | --- |
@@ -1708,7 +1784,7 @@ Gemini embedding/generation provider. The fixed 10-case dataset
 unchanged between the baseline (`a4d53405`, `answer_v1`) and after runs
 (`answer_v2` with retrieved-context isolation and response leakage validation).
 Full per-case details and limitations are in
-`evals/results/2026-12-22-injection.md`.
+[`evals/results/2026-12-22-injection.md`](evals/results/2026-12-22-injection.md).
 
 | Metric | Baseline | After defences | Change |
 | --- | --- | --- | --- |

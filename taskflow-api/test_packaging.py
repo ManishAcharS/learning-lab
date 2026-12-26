@@ -57,3 +57,15 @@ def test_dockerfile_copies_the_static_ui():
     )
     for asset in ("index.html", "styles.css", "app.js"):
         assert (PROJECT_DIR / "static" / asset).is_file()
+
+
+def test_dockerfile_copies_the_streaming_chat_ui():
+    """The image must include the files FastAPI mounts at /frontend."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    joined = re.sub(r"\\\s*\n", " ", text)
+
+    assert re.search(r"COPY[^\n]*\bfrontend\b", joined), (
+        "The Dockerfile must copy the frontend UI directory into the runtime image."
+    )
+    for asset in ("index.html", "style.css", "app.js"):
+        assert (PROJECT_DIR / "frontend" / asset).is_file()

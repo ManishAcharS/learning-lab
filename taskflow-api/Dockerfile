@@ -51,6 +51,7 @@ COPY --chown=taskflow:taskflow \
 COPY --chown=taskflow:taskflow app ./app
 COPY --chown=taskflow:taskflow prompts ./prompts
 COPY --chown=taskflow:taskflow static ./static
+COPY --chown=taskflow:taskflow frontend ./frontend
 COPY --chown=taskflow:taskflow alembic ./alembic
 COPY --chown=taskflow:taskflow alembic.ini ./
 
