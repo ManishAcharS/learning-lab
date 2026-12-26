@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="TaskFlow AI — ask grounded questions about your documents and see the sources behind every answer.">
+    <meta name="referrer" content="no-referrer">
+    <title>TaskFlow AI</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232563eb'/%3E%3Cpath d='M9 17.5l4.2 4.2L23 11.6' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <div id="app" class="app">
+        <div id="boot-view" class="boot-view" role="status" aria-live="polite">
+            <span class="spinner spinner--large" aria-hidden="true"></span>
+            <p>Loading TaskFlow AI…</p>
+        </div>
+
+        <!-- Login -->
+        <section id="auth-view" class="view auth-view" aria-labelledby="auth-title" hidden>
+            <div class="auth-card">
+                <div class="brand">
+                    <span class="brand-mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                    </span>
+                    <span class="brand-name">TaskFlow <strong>AI</strong></span>
+                </div>
+
+                <div class="auth-copy">
+                    <h1 id="auth-title">Sign in</h1>
+                    <p>Ask questions about your documents and get answers with citations.</p>
+                </div>
+
+                <div id="auth-alert" class="alert alert--error" role="alert" hidden></div>
+
+                <form id="login-form" class="form" novalidate>
+                    <div class="field">
+                        <label for="login-email">Email</label>
+                        <input id="login-email" name="email" type="email" autocomplete="username" inputmode="email" placeholder="you@example.com" required>
+                    </div>
+                    <div class="field">
+                        <label for="login-password">Password</label>
+                        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
+                    </div>
+                    <button type="submit" id="login-submit" class="button button--primary button--block">
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span class="button-label">Sign in</span>
+                    </button>
+                </form>
+
+                <p class="auth-note">Your session is kept in this browser tab only.</p>
+            </div>
+        </section>
+
+        <!-- Chat workspace -->
+        <section id="chat-view" class="view chat-view" aria-label="TaskFlow AI chat" hidden>
+            <header class="topbar">
+                <div class="topbar-inner">
+                    <div class="brand brand--small">
+                        <span class="brand-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l4.2 4.2L20 6.8"/></svg>
+                        </span>
+                        <span class="brand-name">TaskFlow <strong>AI</strong></span>
+                    </div>
+
+                    <div class="topbar-account">
+                        <span id="user-email" class="user-email"></span>
+                        <button type="button" id="upload-button" class="button button--secondary">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+                            <span class="button-label">Upload</span>
+                            <span class="spinner" aria-hidden="true"></span>
+                        </button>
+                        <input id="file-input" class="visually-hidden" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" tabindex="-1" aria-hidden="true">
+                        <button type="button" id="logout-button" class="button button--ghost">Sign out</button>
+                    </div>
+                </div>
+            </header>
+
+            <div id="upload-status" class="upload-status" role="status" aria-live="polite" hidden></div>
+
+            <main id="chat-scroll" class="chat-scroll">
+                <div class="chat-column">
+                    <div id="empty-state" class="empty-state">
+                        <div class="empty-mark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/></svg>
+                        </div>
+                        <h2>Ask your documents</h2>
+                        <p>Upload a <code>.txt</code>, <code>.md</code>, or <code>.pdf</code> file, then ask a question. Answers cite the passages they use.</p>
+                    </div>
+
+                    <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+                </div>
+            </main>
+
+            <footer class="composer-area">
+                <div class="composer-inner">
+                    <div id="chat-alert" class="alert alert--error" role="alert" hidden></div>
+                    <form id="composer" class="composer" novalidate>
+                        <label class="visually-hidden" for="question">Ask a question</label>
+                        <textarea id="question" name="question" rows="1" maxlength="2000" placeholder="Ask a question about your documents…"></textarea>
+                        <button type="submit" id="send-button" class="button button--primary button--send" disabled>
+                            <span class="button-label">Send</span>
+                        </button>
+                    </form>
+                    <p class="composer-hint">Enter to send · Shift+Enter for a new line</p>
+                </div>
+            </footer>
+        </section>
+    </div>
+
+    <script src="./app.js" defer></script>
+</body>
+</html>

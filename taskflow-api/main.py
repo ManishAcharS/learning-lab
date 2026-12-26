@@ -93,6 +93,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 DOTENV_PATH = PROJECT_DIR / ".env"
 STATIC_DIR = PROJECT_DIR / "static"
 INDEX_FILE = STATIC_DIR / "index.html"
+FRONTEND_DIR = PROJECT_DIR / "frontend"
 GEMINI_MODEL_ENV_VAR = "GEMINI_MODEL"
 AI_MODEL_SOURCE = "default"
 
@@ -220,6 +221,13 @@ logger = get_logger()
 # The browser UI is served by the same FastAPI process. Mounting assets under
 # /static keeps API routes, /docs, and /openapi.json untouched.
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+# The streaming chat client lives in its own static directory and is served at
+# /frontend/ with html=True so the directory index resolves to index.html.
+app.mount(
+    "/frontend",
+    StaticFiles(directory=FRONTEND_DIR, html=True),
+    name="frontend",
+)
 
 
 @app.get("/", include_in_schema=False)
