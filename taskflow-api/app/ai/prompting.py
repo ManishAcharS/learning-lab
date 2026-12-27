@@ -251,7 +251,8 @@ def _normalize_history(history: Iterable[Any] | None) -> tuple[ConversationTurn,
     return tuple(normalized[-MAX_CONVERSATION_TURNS:])
 
 
-def _clip_history_text(text: str) -> str:
+def clip_history_message(text: str) -> str:
+    """Bound one history message to 2000 characters with an ellipsis."""
     if len(text) <= MAX_CONVERSATION_MESSAGE_CHARS:
         return text
     return text[: MAX_CONVERSATION_MESSAGE_CHARS - 1].rstrip() + "\u2026"
@@ -271,8 +272,8 @@ def format_conversation_history(turns: Iterable[ConversationTurn]) -> str:
     ]
     for number, turn in enumerate(normalized, start=1):
         lines.append(f"Turn {number}")
-        lines.append(f"User: {_clip_history_text(turn.user)}")
-        lines.append(f"Assistant: {_clip_history_text(turn.assistant)}")
+        lines.append(f"User: {clip_history_message(turn.user)}")
+        lines.append(f"Assistant: {clip_history_message(turn.assistant)}")
     lines.append("### END CONVERSATION HISTORY ###")
     return "\n".join(lines)
 

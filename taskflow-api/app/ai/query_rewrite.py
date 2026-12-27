@@ -23,6 +23,7 @@ from app.ai.prompting import (
     MAX_CONVERSATION_TURNS,
     ConversationTurn,
     InvalidPromptInput,
+    clip_history_message,
 )
 from app.ai.usage import LLMCallMetrics
 from app.services.guardrails import GuardrailStatus, evaluate_input
@@ -53,8 +54,8 @@ def _safe_history(
         assistant = getattr(turn, "assistant", None)
         if not isinstance(user, str) or not isinstance(assistant, str):
             continue
-        user = user.strip()
-        assistant = assistant.strip()
+        user = clip_history_message(user.strip())
+        assistant = clip_history_message(assistant.strip())
         if not user or not assistant:
             continue
         if evaluate_input(user).status is GuardrailStatus.REJECTED:

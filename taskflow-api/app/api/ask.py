@@ -40,6 +40,7 @@ from app.ai.prompting import (
     ConversationTurn,
     InvalidPromptInput,
     PromptTemplateError,
+    clip_history_message,
 )
 from app.ai.query_rewrite import rewrite_standalone_query
 from app.ai.retrieval import (
@@ -204,17 +205,18 @@ def _load_recent_turns(
     pending_user: str | None = None
     for row in rows:
         if row.role == "user":
-            pending_user = row.content
+            pending_user = clip_history_message(row.content)
         elif row.role == "assistant" and pending_user is not None:
+            assistant = clip_history_message(row.content)
             if (
                 evaluate_input(pending_user).status is not GuardrailStatus.REJECTED
-                and evaluate_input(row.content).status
+                and evaluate_input(assistant).status
                 is not GuardrailStatus.REJECTED
             ):
                 turns.append(
                     ConversationTurn(
                         user=pending_user,
-                        assistant=row.content,
+                        assistant=assistant,
                     )
                 )
             pending_user = None

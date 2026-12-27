@@ -454,6 +454,43 @@ def test_history_excludes_incomplete_turns(
     assert answer_input.count("Assistant:") == 4
 
 
+def test_long_history_message_is_clipped_instead_of_dropped(
+    api_environment,
+    monkeypatch,
+):
+    long_answer = "A" * 2250 + "TAIL_MARKER"
+    conversation_id = seed_conversation(
+        api_environment,
+        api_environment.owner.id,
+        [("What is the launch date?", long_answer)],
+    )
+    stub_retrieval(monkeypatch, [sample_chunk()])
+    service, interactions = provider_service(
+        grounded_json("What is the launch date?"),
+        grounded_json(
+            "The TaskFlow launch is on December 20. [1]",
+            source_refs=[f"[1] {OWNER_DOCUMENT_ID}#0"],
+        ),
+    )
+    use_ai_service(service)
+
+    response = api_environment.client.post(
+        "/ask",
+        json={
+            "question": "And when is it?",
+            "conversation_id": conversation_id,
+        },
+        headers=auth_headers(api_environment.owner),
+    )
+
+    assert response.status_code == 200
+    assert len(interactions.calls) == 2
+    clipped = "A" * 1999 + "\u2026"
+    for call in interactions.calls:
+        assert clipped in call["input"]
+        assert "TAIL_MARKER" not in call["input"]
+
+
 def test_history_is_separate_from_evidence_and_not_in_system_instructions(
     api_environment,
     monkeypatch,
@@ -648,6 +685,30 @@ def test_query_rewriter_skips_unsafe_history_without_provider_call():
     )
 
     assert result == "What about the second one?"
+
+
+def test_query_rewriter_clips_long_history_before_guardrail():
+    long_assistant = "B" * 2250 + "TAIL_MARKER"
+    history = [
+        ConversationTurn(
+            user="What is the launch date?",
+            assistant=long_assistant,
+        )
+    ]
+
+    result, rewriter = _run(
+        _rewrite_with_fake(
+            "And when is it?",
+            history,
+            "When is the TaskFlow launch?",
+        )
+    )
+
+    assert result == "When is the TaskFlow launch?"
+    assert len(rewriter.calls) == 1
+    forwarded = rewriter.calls[0][1][0]
+    assert forwarded.assistant == "B" * 1999 + "\u2026"
+    assert "TAIL_MARKER" not in forwarded.assistant
 
 
 def test_query_rewriter_without_history_returns_original_without_provider():

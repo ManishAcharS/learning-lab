@@ -1546,8 +1546,8 @@ python -m pytest --cov=main --cov=database --cov=models --cov=security --cov=dep
 For an HTML report, add `--cov-report=html` and open `htmlcov/index.html`.
 The latest saved summary is in `docs/coverage-2026-12-03.txt`.
 
-The suite currently contains 846 tests. On a clean checkout with no `.env` or
-live PostgreSQL URL, the default offline run passed 835 and skipped 11 (one
+The suite currently contains 848 tests. On a clean checkout with no `.env` or
+live PostgreSQL URL, the default offline run passed 837 and skipped 11 (one
 test requires a local `taskflow.db`, and ten are optional live-PostgreSQL
 tests). Each test creates a fresh SQLite file
 under pytest's `tmp_path`, creates the schema from the ORM metadata, and installs
