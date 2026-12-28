@@ -178,7 +178,7 @@
           "Ask"
         ],
         "summary": "Answer an authenticated question from owned document chunks",
-        "description": "Screens the question with the existing guardrails, optionally loads the most recent four complete turns of an owned conversation, rewrites follow-ups into a standalone retrieval query when history exists, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v2 grounded prompt with isolated untrusted conversation context, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Conversation ID is optional; omit it to start a new conversation. Another user's or a nonexistent conversation returns 404. Both the question and final answer are persisted together only after generation succeeds.",
+        "description": "Screens the question with the existing guardrails, optionally loads the most recent four complete turns of an owned conversation, rewrites follow-ups into a standalone retrieval query when history exists, retrieves the top five chunks from documents owned by the authenticated user through the existing pgvector retrieval, builds the versioned answer_v2 grounded prompt with isolated untrusted conversation context, and calls the existing AI provider with its configured timeout. Only retrieved chunks actually cited by the validated answer are returned as sources; fabricated citations are rejected and an answer without a valid supporting source becomes the exact refusal with empty sources. Conversation ID is optional; omit it to start a new conversation. Another user's or a nonexistent conversation returns 404. Both the question and final answer are persisted together only after generation succeeds. Authenticated requests are limited to 10 per minute by the shared SlowAPI limiter and to 50 per UTC calendar day per user; quota is consumed once a request passes authentication and input guardrails, so later provider failures still count toward the daily limit.",
         "operationId": "ask_question_ask_post",
         "requestBody": {
           "content": {
@@ -225,11 +225,28 @@
             "description": "The question failed validation or an input guardrail."
           },
           "429": {
-            "description": "The AI provider rate limit was reached.",
+            "description": "The per-minute request limit, the user's daily quota, or the AI provider rate limit was reached.",
             "content": {
               "application/json": {
-                "example": {
-                  "detail": "AI service rate limit exceeded"
+                "examples": {
+                  "burst_limit": {
+                    "value": {
+                      "detail": "Rate limit exceeded"
+                    }
+                  },
+                  "daily_quota": {
+                    "value": {
+                      "detail": "Daily ask quota exceeded",
+                      "limit": 50,
+                      "used": 50,
+                      "reset_at": "2026-12-29T00:00:00+00:00"
+                    }
+                  },
+                  "provider_limit": {
+                    "value": {
+                      "detail": "AI service rate limit exceeded"
+                    }
+                  }
                 }
               }
             }

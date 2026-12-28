@@ -260,3 +260,4 @@ class DocumentChunk(Base):
 # Alembic, and tests).
 from app.models.conversation import Conversation, Message  # noqa: E402,F401
 from app.models.llm_call import LlmCall  # noqa: E402,F401
+from app.models.usage_counter import UsageCounter  # noqa: E402,F401

@@ -28,7 +28,8 @@ import time
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -43,6 +44,11 @@ from app.ai.prompting import (
     clip_history_message,
 )
 from app.ai.query_rewrite import rewrite_standalone_query
+from app.ai.quota import (
+    DAILY_ASK_LIMIT,
+    consume_daily_quota,
+    daily_quota_exceeded_content,
+)
 from app.ai.retrieval import (
     InvalidRetrievalInput,
     RetrievalError,
@@ -63,6 +69,7 @@ from embedding_service import (
 )
 from models import Conversation, Document, Message, User
 from observability import get_logger
+from rate_limit import limiter
 
 logger = get_logger()
 router = APIRouter()
@@ -315,7 +322,11 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
         "exact refusal with empty sources. Conversation ID is optional; omit it "
         "to start a new conversation. Another user's or a nonexistent "
         "conversation returns 404. Both the question and final answer are "
-        "persisted together only after generation succeeds."
+        "persisted together only after generation succeeds. Authenticated "
+        "requests are limited to 10 per minute by the shared SlowAPI limiter "
+        "and to 50 per UTC calendar day per user; quota is consumed once a "
+        "request passes authentication and input guardrails, so later "
+        "provider failures still count toward the daily limit."
     ),
     response_description=(
         "The grounded answer, validated retrieved sources, prompt version, "
@@ -336,10 +347,30 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
         },
         422: ASK_VALIDATION_RESPONSE,
         429: {
-            "description": "The AI provider rate limit was reached.",
+            "description": (
+                "The per-minute request limit, the user's daily quota, or the "
+                "AI provider rate limit was reached."
+            ),
             "content": {
                 "application/json": {
-                    "example": {"detail": "AI service rate limit exceeded"},
+                    "examples": {
+                        "burst_limit": {
+                            "value": {"detail": "Rate limit exceeded"},
+                        },
+                        "daily_quota": {
+                            "value": {
+                                "detail": "Daily ask quota exceeded",
+                                "limit": DAILY_ASK_LIMIT,
+                                "used": DAILY_ASK_LIMIT,
+                                "reset_at": "2026-12-29T00:00:00+00:00",
+                            },
+                        },
+                        "provider_limit": {
+                            "value": {
+                                "detail": "AI service rate limit exceeded",
+                            },
+                        },
+                    },
                 }
             },
         },
@@ -365,13 +396,16 @@ ASK_RETRIEVAL_UNAVAILABLE_RESPONSE = {
         },
     },
 )
+@limiter.limit("10/minute")
 async def ask_question(
+    request: Request,
+    response: Response,
     payload: AskRequest,
     db: DbSession,
     current_user: CurrentUser,
     embedding_service: Annotated[EmbeddingService, Depends(get_embedding_service)],
     ai_service: Annotated[AIService, Depends(get_ai_service)],
-) -> AskResponse:
+) -> AskResponse | JSONResponse:
     """Retrieve owned chunks and answer strictly from that cited context."""
     started_at = time.perf_counter()
 
@@ -382,6 +416,16 @@ async def ask_question(
             detail=guard.reason,
         )
     question = guard.text
+
+    # Count this admitted request before any retrieval or LLM work. The
+    # increment is atomic and committed immediately, so failed provider calls
+    # still consume quota and concurrent requests cannot exceed the daily cap.
+    quota = consume_daily_quota(db, user_id=current_user.id)
+    if not quota.allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content=daily_quota_exceeded_content(quota),
+        )
 
     # Conversation ownership is verified from the verified JWT subject and the
     # conversation's stored user_id. Nonexistent and foreign conversations are

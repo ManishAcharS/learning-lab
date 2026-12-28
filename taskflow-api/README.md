@@ -754,6 +754,20 @@ Fabricated or out-of-range citations never create sources; an answer with no
 valid supporting source, or when no owned chunks are retrieved, returns exactly
 `I don't know based on the documents` with `sources: []`.
 
+Authenticated `POST /ask` requests are limited per user to **50 per UTC calendar
+day** and per client IP to **10 per minute** by the shared SlowAPI limiter
+(`rate_limit.py`). The daily counter lives in `usage_counters`, keyed by the
+unique pair `(user_id, usage_date)`, and is incremented atomically before
+retrieval or LLM work. Requests rejected by authentication or input guardrails
+do not count; a request admitted for processing consumes one unit even if a
+later retrieval or LLM call fails. The 51st daily request returns `429` with
+`{"detail": "Daily ask quota exceeded", "limit": 50, "used": 50,
+"reset_at": "2026-12-29T00:00:00+00:00"}`, where `reset_at` is the next
+midnight UTC. Apply the schema with `alembic upgrade head` (migration
+`0008_add_usage_counters`). The per-minute burst window uses the shared
+limiter's existing in-memory, per-IP storage, so multiple workers do not share
+burst state.
+
 See [docs/rag-architecture.md](docs/rag-architecture.md) for the implemented
 upload-to-answer stages, exact configuration values, ownership and citation
 boundaries, security controls, and evaluation commands.
