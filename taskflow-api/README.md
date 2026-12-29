@@ -1681,9 +1681,28 @@ applies forward migrations; it never resets the database or drops tables.
 | `TASKFLOW_LOG_LEVEL` | Optional, default `INFO` | Application log level for request and error records. |
 | `GEMINI_API_KEY` | Set as a secret when enabling AI; leave unset to disable `/ai/ask` | Google AI Studio credential. Blank or missing returns `503` without a provider call. |
 | `GEMINI_MODEL` | Optional, default `gemini-3.5-flash-lite` | Gemini Interactions API model used by `/ai/ask`. |
+| `GEMINI_FALLBACK_MODEL` | Optional, blank disables fallback | Secondary Gemini model tried after primary retries are exhausted. |
+| `TASKFLOW_LLM_TIMEOUT_SECONDS` | Optional, default `20` | Per-attempt provider timeout in seconds. |
+| `TASKFLOW_LLM_MAX_RETRIES` | Optional, default `2` | Retry count for transient timeouts, `429`, and `5xx` responses. |
+| `TASKFLOW_LLM_BACKOFF_BASE_SECONDS` | Optional, default `0.5` | Base delay for exponential retry backoff. |
+| `TASKFLOW_LLM_BACKOFF_MAX_SECONDS` | Optional, default `8` | Maximum delay for exponential retry backoff. |
+| `TASKFLOW_LLM_CIRCUIT_FAILURE_THRESHOLD` | Optional, default `5` | Consecutive provider failures that open the circuit breaker. |
+| `TASKFLOW_LLM_CIRCUIT_RESET_SECONDS` | Optional, default `60` | Seconds the circuit stays open before a recovery probe. |
 | `TASKFLOW_LLM_PRICING` | Optional JSON object keyed by model name | Per-million-token input/output rates and currency for estimated `/ask` cost. Leave unset to record `NULL` cost. |
 | `TASKFLOW_BASE_URL` | Set in your local shell only | Target URL for `scripts/smoke_test.py`. |
 | `TASKFLOW_SMOKE_TIMEOUT` | Optional, default `15` | Per-request timeout for the smoke test. |
+
+The LLM resilience layer uses a 20-second per-attempt timeout and keeps the
+Google GenAI SDK's own retries disabled so it controls retry behavior. Transient
+provider timeouts, HTTP `429`, and HTTP `5xx` responses are retried up to two
+times (3 total attempts) with exponential backoff and jitter. Validation errors
+and permanent `4xx` responses are not retried. When retries are exhausted, the
+optionally configured `GEMINI_FALLBACK_MODEL` is tried; no fallback model name
+is invented. Token usage, latency, and estimated cost are always recorded
+against the model that actually answered. After five consecutive failed
+provider operations, the process-local circuit breaker opens for 60 seconds and
+`/ask` and `/ai/ask` return a controlled `503` without a provider call. After 60
+seconds one recovery probe is allowed.
 
 Never put real production secrets in `.env.example`, README examples, shell
 history, or Git. The Blueprint generates the JWT secret and references the

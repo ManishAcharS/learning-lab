@@ -24,7 +24,7 @@ import inspect
 import json
 import os
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from types import SimpleNamespace
@@ -35,6 +35,28 @@ from google.genai import Client, types
 from google.genai import _interactions_errors as interaction_errors
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from app.ai.llm_client import (
+    AIProviderAuthenticationFailed,
+    AIProviderCircuitOpen,
+    AIProviderRateLimited,
+    AIProviderResponseError,
+    AIProviderTimeout,
+    AIProviderUnavailable,
+    AIServiceError,
+    AIServiceNotConfigured,
+    AIStructuredOutputError,
+    CircuitBreaker,
+    DEFAULT_BACKOFF_BASE_SECONDS,
+    DEFAULT_BACKOFF_MAX_SECONDS,
+    DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+    DEFAULT_CIRCUIT_RESET_SECONDS,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_TIMEOUT_SECONDS,
+    GEMINI_FALLBACK_MODEL_ENV_VAR,
+    LLMClient,
+    LLMResult,
+    load_resilience_config,
+)
 from app.ai.prompting import (
     DEFAULT_TOKEN_BUDGET,
     STREAM_PROMPT_VERSION,
@@ -49,7 +71,6 @@ from observability import current_request_id, get_logger
 GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
 GEMINI_MODEL_ENV_VAR = "GEMINI_MODEL"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_TIMEOUT_SECONDS = 20.0
 AI_MAX_OUTPUT_TOKENS = 5000
 
 # Application-controlled instructions. User input is always sent separately via
@@ -77,68 +98,6 @@ QUERY_REWRITE_INSTRUCTIONS = (
 )
 
 logger = get_logger()
-
-
-class AIServiceError(Exception):
-    """Base class for safe, user-facing AI failures.
-
-    Subclasses carry the HTTP status and public detail so the route can map
-    failures without exposing provider messages or exception text.
-    """
-
-    status_code = 502
-    public_detail = "AI service unavailable"
-
-
-class AIServiceNotConfigured(AIServiceError):
-    """Raised before any provider call when the API key is absent."""
-
-    status_code = 503
-    public_detail = "AI service is not configured"
-
-
-class AIProviderTimeout(AIServiceError):
-    """The provider did not answer within the configured timeout."""
-
-    status_code = 504
-    public_detail = "AI service timed out"
-
-
-class AIProviderRateLimited(AIServiceError):
-    """The provider rejected the request because of its own rate limit."""
-
-    status_code = 429
-    public_detail = "AI service rate limit exceeded"
-
-
-class AIProviderAuthenticationFailed(AIServiceError):
-    """The configured provider credentials were rejected."""
-
-    status_code = 502
-    public_detail = "AI service unavailable"
-
-
-class AIProviderUnavailable(AIServiceError):
-    """The provider could not be reached or returned an error status."""
-
-    status_code = 502
-    public_detail = "AI service unavailable"
-
-
-class AIProviderResponseError(AIServiceError):
-    """The provider answered successfully but without usable text."""
-
-    status_code = 502
-    public_detail = "AI service returned an invalid response"
-
-
-class AIStructuredOutputError(AIProviderResponseError):
-    """The provider answered, but not with the required JSON document.
-
-    Raised for malformed JSON, a non-object payload, missing required fields,
-    or fields with the wrong type. The public detail is inherited so provider
-    output and validation details never reach the caller.
-    """
 
 
 class AIAnswer(BaseModel):
@@ -350,6 +309,7 @@ class GroundedStream:
         prompt_version: str,
         included_chunks: tuple[Any, ...],
         system_instruction: str,
+        model_name: str | None = None,
     ) -> None:
         self._service = service
         self._provider_stream = provider_stream
@@ -357,6 +317,7 @@ class GroundedStream:
         self.prompt_version = prompt_version
         self.included_chunks = included_chunks
         self.system_instruction = system_instruction
+        self._model_name = model_name or service.model
         self._usage: Any = None
         self._closed = False
         self._metrics: LLMCallMetrics | None = None
@@ -375,9 +336,11 @@ class GroundedStream:
             async for event in self._provider_stream:
                 event_type = _stream_event_type(event)
                 if event_type == "error":
+                    self._service._record_provider_failure()
                     self._service._log_failure(
                         "provider_error",
                         self._started_at,
+                        model_name=self._model_name,
                     )
                     raise AIProviderUnavailable()
 
@@ -401,16 +364,20 @@ class GroundedStream:
                         "cancelled",
                         "budget_exceeded",
                     }:
+                        self._service._record_provider_failure()
                         self._service._log_failure(
                             "provider_error",
                             self._started_at,
+                            model_name=self._model_name,
                         )
                         raise AIProviderUnavailable()
 
             if not saw_text:
+                self._service._record_provider_failure()
                 self._service._log_failure(
                     "invalid_response",
                     self._started_at,
+                    model_name=self._model_name,
                 )
                 raise AIProviderResponseError()
 
@@ -427,19 +394,20 @@ class GroundedStream:
             else:
                 prompt_tokens = completion_tokens = total_tokens = None
             self._metrics = LLMCallMetrics(
-                model_name=self._service.model,
+                model_name=self._model_name,
                 latency_ms=latency_ms,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
             )
+            self._service._record_provider_success()
             logger.info(
                 "ai.request completed request_id=%s model=%s duration_ms=%s",
                 current_request_id() or "-",
-                self._service.model,
+                self._model_name,
                 latency_ms,
                 extra={
-                    "ai_model": self._service.model,
+                    "ai_model": self._model_name,
                     "ai_outcome": "completed",
                 },
             )
@@ -450,9 +418,11 @@ class GroundedStream:
         except AIServiceError:
             raise
         except Exception as exc:
+            self._service._record_provider_failure()
             raise self._service._map_provider_error(
                 exc,
                 self._started_at,
+                model_name=self._model_name,
             ) from None
         finally:
             await self.aclose()
@@ -489,16 +459,45 @@ class AIService:
         model: str,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         client: Client | None = None,
+        *,
+        fallback_model: str | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
+        backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
+        circuit_failure_threshold: int = DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+        circuit_reset_seconds: float = DEFAULT_CIRCUIT_RESET_SECONDS,
+        circuit_breaker: CircuitBreaker | None = None,
+        sleep: Callable[[float], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._timeout = timeout
         self._client = client
+        self._circuit_breaker = circuit_breaker or CircuitBreaker(
+            failure_threshold=circuit_failure_threshold,
+            reset_timeout_seconds=circuit_reset_seconds,
+        )
+        self._llm_client = LLMClient(
+            self._get_client,
+            primary_model=model,
+            fallback_model=fallback_model,
+            timeout=timeout,
+            max_retries=max_retries,
+            backoff_base_seconds=backoff_base_seconds,
+            backoff_max_seconds=backoff_max_seconds,
+            circuit_breaker=self._circuit_breaker,
+            sleep=sleep,
+        )
 
     @property
     def model(self) -> str:
-        """The configured provider model name."""
+        """The configured primary provider model name."""
         return self._model
+
+    @property
+    def fallback_model(self) -> str | None:
+        """The configured fallback model, or ``None`` when disabled."""
+        return self._llm_client.fallback_model
 
     @property
     def is_configured(self) -> bool:
@@ -598,34 +597,20 @@ class AIService:
             version=STREAM_PROMPT_VERSION,
             history=history,
         )
-        client = self._get_client()
         started_at = time.perf_counter()
-
-        try:
-            provider_stream = await client.aio.interactions.create(
-                model=self._model,
-                system_instruction=built.system_instruction,
-                input=built.user_input,
-                generation_config={"max_output_tokens": AI_MAX_OUTPUT_TOKENS},
-                store=False,
-                stream=True,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            raise self._map_provider_error(exc, started_at) from None
-
-        if not hasattr(provider_stream, "__aiter__"):
-            self._log_failure("invalid_response", started_at)
-            raise AIProviderResponseError()
-
+        result = await self._llm_client.create_stream(
+            system_instruction=built.system_instruction,
+            user_input=built.user_input,
+            max_output_tokens=AI_MAX_OUTPUT_TOKENS,
+        )
         return GroundedStream(
             service=self,
-            provider_stream=provider_stream,
+            provider_stream=result.value,
             started_at=started_at,
             prompt_version=built.version,
             included_chunks=built.included_chunks,
             system_instruction=built.system_instruction,
+            model_name=result.model_name,
         )
 
     async def rewrite_query(
@@ -693,65 +678,32 @@ class AIService:
         system_instruction: str,
         user_input: str,
     ) -> tuple[AIAnswer, LLMCallMetrics]:
-        """Call the provider with separate instruction/input fields."""
-        client = self._get_client()
+        """Call the provider through the resilience layer and validate JSON."""
         started_at = time.perf_counter()
-
-        try:
-            interaction = await client.aio.interactions.create(
-                model=self._model,
-                system_instruction=system_instruction,
-                input=user_input,
-                # The generated Interactions request model only accepts its own
-                # param types or a plain mapping here. Passing the high-level
-                # ``types.GenerationConfig`` makes the request-body union fall
-                # through to the Agent variant and fail with a misleading
-                # "CreateAgentInteraction.agent field required" error.
-                generation_config={"max_output_tokens": AI_MAX_OUTPUT_TOKENS},
-                # Request JSON constrained by the Pydantic-derived schema. The
-                # Interactions API carries the MIME type inside response_format.
-                response_format=AI_RESPONSE_FORMAT,
-                # Do not retain conversation state on the provider side.
-                store=False,
-            )
-        except httpx2.TimeoutException:
-            self._log_failure("timeout", started_at)
-            raise AIProviderTimeout() from None
-        except httpx2.ConnectError:
-            self._log_failure("connection", started_at)
-            raise AIProviderUnavailable() from None
-        except interaction_errors.APITimeoutError:
-            self._log_failure("timeout", started_at)
-            raise AIProviderTimeout() from None
-        except interaction_errors.APIConnectionError:
-            self._log_failure("connection", started_at)
-            raise AIProviderUnavailable() from None
-        except (
-            interaction_errors.AuthenticationError,
-            interaction_errors.PermissionDeniedError,
-        ) as exc:
-            self._log_failure("authentication", started_at, exc)
-            raise AIProviderAuthenticationFailed() from None
-        except interaction_errors.RateLimitError as exc:
-            self._log_failure("rate_limit", started_at, exc)
-            raise AIProviderRateLimited() from None
-        except interaction_errors.APIResponseValidationError as exc:
-            self._log_failure("invalid_response", started_at, exc)
-            raise AIProviderResponseError() from None
-        except interaction_errors.APIStatusError as exc:
-            self._log_failure("provider_status", started_at, exc)
-            raise AIProviderUnavailable() from None
-        except interaction_errors.APIError as exc:
-            self._log_failure("provider_error", started_at, exc)
-            raise AIProviderUnavailable() from None
+        result: LLMResult = await self._llm_client.generate(
+            system_instruction=system_instruction,
+            user_input=user_input,
+            response_format=AI_RESPONSE_FORMAT,
+            max_output_tokens=AI_MAX_OUTPUT_TOKENS,
+        )
+        interaction = result.value
+        model_name = result.model_name
 
         try:
             answer = _parse_answer(_extract_output_text(interaction))
         except AIStructuredOutputError:
-            self._log_failure("invalid_output", started_at)
+            self._log_failure(
+                "invalid_output",
+                started_at,
+                model_name=model_name,
+            )
             raise
         except AIProviderResponseError:
-            self._log_failure("invalid_response", started_at)
+            self._log_failure(
+                "invalid_response",
+                started_at,
+                model_name=model_name,
+            )
             raise
 
         latency_ms = max(
@@ -762,7 +714,7 @@ class AIService:
             interaction
         )
         metrics = LLMCallMetrics(
-            model_name=self._model,
+            model_name=model_name,
             latency_ms=latency_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -771,31 +723,44 @@ class AIService:
         logger.info(
             "ai.request completed request_id=%s model=%s duration_ms=%s",
             current_request_id() or "-",
-            self._model,
+            model_name,
             latency_ms,
-            extra={"ai_model": self._model, "ai_outcome": "completed"},
+            extra={"ai_model": model_name, "ai_outcome": "completed"},
         )
         return answer, metrics
+
+    def _record_provider_failure(self) -> None:
+        self._circuit_breaker.record_failure()
+
+    def _record_provider_success(self) -> None:
+        self._circuit_breaker.record_success()
 
     def _map_provider_error(
         self,
         exc: BaseException,
         started_at: float,
+        *,
+        model_name: str | None = None,
     ) -> AIServiceError:
         """Map a provider exception to one safe domain error and log it."""
         if isinstance(exc, AIServiceError):
             return exc
+        actual_model = model_name or self._model
         if isinstance(
             exc,
-            (httpx2.TimeoutException, interaction_errors.APITimeoutError),
+            (
+                httpx2.TimeoutException,
+                interaction_errors.APITimeoutError,
+                TimeoutError,
+            ),
         ):
-            self._log_failure("timeout", started_at)
+            self._log_failure("timeout", started_at, model_name=actual_model)
             return AIProviderTimeout()
         if isinstance(
             exc,
             (httpx2.ConnectError, interaction_errors.APIConnectionError),
         ):
-            self._log_failure("connection", started_at)
+            self._log_failure("connection", started_at, model_name=actual_model)
             return AIProviderUnavailable()
         if isinstance(
             exc,
@@ -804,21 +769,51 @@ class AIService:
                 interaction_errors.PermissionDeniedError,
             ),
         ):
-            self._log_failure("authentication", started_at, exc)
+            self._log_failure(
+                "authentication",
+                started_at,
+                exc,
+                model_name=actual_model,
+            )
             return AIProviderAuthenticationFailed()
         if isinstance(exc, interaction_errors.RateLimitError):
-            self._log_failure("rate_limit", started_at, exc)
+            self._log_failure(
+                "rate_limit",
+                started_at,
+                exc,
+                model_name=actual_model,
+            )
             return AIProviderRateLimited()
         if isinstance(exc, interaction_errors.APIResponseValidationError):
-            self._log_failure("invalid_response", started_at, exc)
+            self._log_failure(
+                "invalid_response",
+                started_at,
+                exc,
+                model_name=actual_model,
+            )
             return AIProviderResponseError()
         if isinstance(exc, interaction_errors.APIStatusError):
-            self._log_failure("provider_status", started_at, exc)
+            self._log_failure(
+                "provider_status",
+                started_at,
+                exc,
+                model_name=actual_model,
+            )
             return AIProviderUnavailable()
         if isinstance(exc, interaction_errors.APIError):
-            self._log_failure("provider_error", started_at, exc)
+            self._log_failure(
+                "provider_error",
+                started_at,
+                exc,
+                model_name=actual_model,
+            )
             return AIProviderUnavailable()
-        self._log_failure("provider_error", started_at, exc)
+        self._log_failure(
+            "provider_error",
+            started_at,
+            exc,
+            model_name=actual_model,
+        )
         return AIProviderUnavailable()
 
     def _log_failure(
@@ -826,8 +821,11 @@ class AIService:
         outcome: str,
         started_at: float,
         exc: BaseException | None = None,
+        *,
+        model_name: str | None = None,
     ) -> None:
         """Log a safe failure record without provider text or user content."""
+        actual_model = model_name or self._model
         status_code = getattr(exc, "status_code", None) if exc else None
         if status_code is None and exc is not None:
             status_code = getattr(exc, "code", None)
@@ -835,12 +833,12 @@ class AIService:
             "ai.request failed request_id=%s model=%s outcome=%s "
             "status_code=%s duration_ms=%s error_type=%s",
             current_request_id() or "-",
-            self._model,
+            actual_model,
             outcome,
             status_code if status_code is not None else "-",
             round((time.perf_counter() - started_at) * 1000, 2),
             type(exc).__name__ if exc else outcome,
-            extra={"ai_model": self._model, "ai_outcome": outcome},
+            extra={"ai_model": actual_model, "ai_outcome": outcome},
         )
 
 
@@ -854,4 +852,15 @@ def get_ai_service() -> AIService:
     """
     api_key = os.getenv(GEMINI_API_KEY_ENV_VAR, "").strip()
     model = os.getenv(GEMINI_MODEL_ENV_VAR, "").strip() or DEFAULT_GEMINI_MODEL
-    return AIService(api_key=api_key, model=model)
+    config = load_resilience_config()
+    return AIService(
+        api_key=api_key,
+        model=model,
+        timeout=config.timeout_seconds,
+        fallback_model=config.fallback_model,
+        max_retries=config.max_retries,
+        backoff_base_seconds=config.backoff_base_seconds,
+        backoff_max_seconds=config.backoff_max_seconds,
+        circuit_failure_threshold=config.circuit_failure_threshold,
+        circuit_reset_seconds=config.circuit_reset_seconds,
+    )
