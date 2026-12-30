@@ -38,6 +38,7 @@ from app.ai.query_rewrite import rewrite_standalone_query
 from app.ai.retrieval import (
     InvalidRetrievalInput,
     RetrievalError,
+    existing_owned_document_ids,
     retrieve,
 )
 from app.ai.safety import SAFE_RESPONSE_DETAIL, validate_response
@@ -340,9 +341,22 @@ async def _stream_grounded_response(
             metrics=metrics,
         )
 
+        # Never emit a source whose document was deleted while the stream was
+        # running; ownership is re-checked in the same query.
+        current_document_ids = existing_owned_document_ids(
+            db,
+            user_id=user_id,
+            document_ids=[chunk.document_id for chunk in chunks],
+        )
+        live_cited_numbers = [
+            number
+            for number in citation_filter.cited_numbers
+            if 1 <= number <= len(chunks)
+            and chunks[number - 1].document_id in current_document_ids
+        ]
         sources = _sources_for_numbers(
             chunks,
-            citation_filter.cited_numbers,
+            live_cited_numbers,
         )
         try:
             _persist_turn(

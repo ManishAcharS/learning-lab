@@ -42,13 +42,14 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 from sqlalchemy.types import Text
 
 from embedding_config import EMBEDDING_DIMENSIONS
 from embedding_service import EmbeddingService
+from models import Document
 from observability import get_logger
 
 logger = get_logger()
@@ -208,6 +209,32 @@ def _lexical_query(question: str) -> str:
         if len(terms) >= MAX_LEXICAL_TERMS:
             break
     return " | ".join(terms)
+
+
+def existing_owned_document_ids(
+    db: Session,
+    *,
+    user_id: int,
+    document_ids: Sequence[str],
+) -> set[str]:
+    """Return which candidate documents still exist and belong to the owner.
+
+    Citation resolution calls this after generation to guard against a
+    concurrent delete that committed while retrieval or the LLM call was in
+    flight. The query repeats the ownership predicate, so filtering can never
+    re-introduce another user's document.
+    """
+    candidate_ids = list(dict.fromkeys(document_ids))
+    if not candidate_ids:
+        return set()
+    return set(
+        db.scalars(
+            select(Document.id).where(
+                Document.user_id == user_id,
+                Document.id.in_(candidate_ids),
+            )
+        ).all()
+    )
 
 
 async def retrieve(

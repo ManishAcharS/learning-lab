@@ -134,12 +134,19 @@ async def ingest_document_text(
     embedding_service: EmbeddingService,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_OVERLAP,
+    force: bool = False,
+    require_existing: bool = False,
 ) -> IngestionResult:
     """Ingest already-extracted text through the shared chunk/embed/store steps.
 
     Uploads persist normalized text, so the background worker does not need to
     reparse the original file or trust its original extension. Normalization is
     still applied here so the pipeline remains the single source of truth.
+
+    ``force`` bypasses the unchanged-content shortcut so a reindex replaces the
+    stored chunks and vectors even when the text digest is unchanged.
+    ``require_existing`` prevents a background worker from recreating a
+    document that was deleted while its embedding request was in flight.
     """
     extracted = ExtractedDocument(
         text=text,
@@ -156,6 +163,8 @@ async def ingest_document_text(
         embedding_service=embedding_service,
         chunk_size=chunk_size,
         overlap=overlap,
+        force=force,
+        require_existing=require_existing,
     )
 
 
@@ -220,6 +229,8 @@ async def _ingest_extracted(
     embedding_service: EmbeddingService,
     chunk_size: int,
     overlap: int,
+    force: bool = False,
+    require_existing: bool = False,
 ) -> IngestionResult:
     document_id = _validate_document_id(document_id)
     filename = _safe_filename(filename)
@@ -238,8 +249,16 @@ async def _ingest_extracted(
     if not chunks:
         raise InvalidIngestionInput("document produced no chunks")
 
-    existing = db.get(Document, document_id)
-    if existing is not None and existing.content_hash == content_hash:
+    # Lock the document row for the duration of the embedding call. Deleting
+    # or reindexing the same document must wait instead of racing the worker.
+    existing = db.get(Document, document_id, with_for_update=True)
+    if require_existing and existing is None:
+        raise InvalidIngestionInput("document no longer exists")
+    if (
+        not force
+        and existing is not None
+        and existing.content_hash == content_hash
+    ):
         stored_chunks = db.scalar(
             select(func.count())
             .select_from(DocumentChunk)
@@ -277,8 +296,10 @@ async def _ingest_extracted(
     ]
 
     with db.begin_nested():
-        document = db.get(Document, document_id)
+        document = db.get(Document, document_id, with_for_update=True)
         if document is None:
+            if require_existing:
+                raise InvalidIngestionInput("document no longer exists")
             document = Document(
                 id=document_id,
                 filename=filename,
@@ -292,7 +313,8 @@ async def _ingest_extracted(
             document.content_hash = content_hash
             document.text = normalized
             # Explicit delete keeps the replacement visible to the same
-            # transaction before the new rows are inserted.
+            # transaction before the new rows are inserted. This removes the
+            # old chunk rows and their vectors together with the old embedding.
             db.execute(
                 delete(DocumentChunk).where(
                     DocumentChunk.document_id == document_id
@@ -455,6 +477,7 @@ async def run_ingestion_job(
                 filename=document.filename,
                 text=document.text,
                 embedding_service=embedding_service,
+                require_existing=True,
             )
             db.commit()
         except Exception as exc:  # noqa: BLE001 - mapped to a safe stored state

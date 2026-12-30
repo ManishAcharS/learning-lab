@@ -52,6 +52,7 @@ from app.ai.quota import (
 from app.ai.retrieval import (
     InvalidRetrievalInput,
     RetrievalError,
+    existing_owned_document_ids,
     retrieve,
 )
 from app.ai.safety import SAFE_RESPONSE_DETAIL, validate_response
@@ -125,14 +126,18 @@ def _is_refusal(answer: str) -> bool:
 
 def _resolve_grounded_answer(
     grounded: GroundedAnswer,
+    *,
+    existing_document_ids: set[str] | None = None,
 ) -> tuple[str, list[AskSource]]:
     """Validate citations against included chunks and build safe sources.
 
     ``included_chunks`` is the exact ordered tuple numbered by the prompt, so
     ``[n]`` maps to ``included_chunks[n - 1]``. Citation numbers outside that
-    range, or fabricated document references, cannot create a source. Invalid
-    inline citation markers are removed from the returned answer. An answer
-    with no valid citation is treated as an ungrounded refusal.
+    range, or fabricated document references, cannot create a source. When
+    ``existing_document_ids`` is supplied, chunks whose document was deleted
+    concurrently are excluded too. Invalid inline citation markers are removed
+    from the returned answer. An answer with no valid citation is treated as an
+    ungrounded refusal.
     """
     chunks = grounded.included_chunks
     answer_text = grounded.answer.answer.strip()
@@ -159,6 +164,11 @@ def _resolve_grounded_answer(
         if not 1 <= number <= len(chunks):
             continue
         chunk = chunks[number - 1]
+        if (
+            existing_document_ids is not None
+            and chunk.document_id not in existing_document_ids
+        ):
+            continue
         valid_numbers.add(number)
         key = (chunk.document_id, chunk.chunk_index)
         if key in seen:
@@ -570,7 +580,19 @@ async def ask_question(
                     detail=SAFE_RESPONSE_DETAIL,
                 )
 
-            answer_text, sources = _resolve_grounded_answer(grounded)
+            # Re-check ownership/existence after the LLM call so a document
+            # deleted concurrently cannot appear in citations.
+            current_document_ids = existing_owned_document_ids(
+                db,
+                user_id=current_user.id,
+                document_ids=[
+                    chunk.document_id for chunk in grounded.included_chunks
+                ],
+            )
+            answer_text, sources = _resolve_grounded_answer(
+                grounded,
+                existing_document_ids=current_document_ids,
+            )
             prompt_version = grounded.prompt_version
 
     def _latency_ms() -> int:

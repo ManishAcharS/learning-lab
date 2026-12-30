@@ -399,6 +399,185 @@
         ]
       }
     },
+    "/documents/{document_id}": {
+      "delete": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Delete an owned document and its indexed chunks",
+        "description": "Deletes the authenticated owner's document row and all of its stored chunk rows and vectors in one transaction. Only the owner may delete a document; a missing document and another user's document both return 404. On success the response has no body.",
+        "operationId": "delete_document_documents__document_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The document and its chunks were deleted."
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document exists with the requested ID for the authenticated owner.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Document not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database operation failed; details are logged server-side.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database operation failed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{document_id}/reindex": {
+      "post": {
+        "tags": [
+          "Documents"
+        ],
+        "summary": "Reindex an owned document",
+        "description": "Verifies ownership, replaces all stored chunks and vectors for the document through the existing ingestion pipeline even when the text is unchanged, preserves the original document row, and commits the replacement atomically. A provider or database failure rolls back to the prior chunks. Returns the ingestion status, chunk count, content hash, and embedding width.",
+        "operationId": "reindex_document_documents__document_id__reindex_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document ID, ingestion status, chunk count, content hash, and embedding dimensions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentReindexResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or user-less Bearer token.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Could not validate credentials"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document exists with the requested ID for the authenticated owner.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Document not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A background ingestion job is already active.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Document ingestion is already in progress"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The document has no usable text to index.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Document contains no usable text."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A database operation failed; details are logged server-side.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Database operation failed"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The embedding provider failed safely.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Embedding service unavailable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The embedding service is unavailable or not configured.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": "Embedding service unavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/usage": {
       "get": {
         "tags": [
@@ -2456,6 +2635,68 @@
           "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
           "job_id": "8b1d6c0e4f2a4c8e9d7b3a1f6e5c2d0b",
           "status": "pending"
+        }
+      },
+      "DocumentReindexResponse": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "title": "Document Id",
+            "description": "Persisted document identifier that was reindexed.",
+            "examples": [
+              "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Ingestion result status for the replacement chunks.",
+            "examples": [
+              "updated"
+            ]
+          },
+          "chunk_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chunk Count",
+            "description": "Number of chunks and vectors stored after reindexing.",
+            "examples": [
+              12
+            ]
+          },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash",
+            "description": "SHA-256 digest of the normalized document text.",
+            "examples": [
+              "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "embedding_dimensions": {
+            "type": "integer",
+            "title": "Embedding Dimensions",
+            "description": "Width of each stored embedding vector.",
+            "examples": [
+              3072
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "status",
+          "chunk_count",
+          "content_hash",
+          "embedding_dimensions"
+        ],
+        "title": "DocumentReindexResponse",
+        "description": "Result of a synchronous, owner-only document reindex.",
+        "example": {
+          "chunk_count": 12,
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "document_id": "4f2c1f7a9b6d4e0f8a3c2d1e0f9a8b7c",
+          "embedding_dimensions": 3072,
+          "status": "updated"
         }
       },
       "DocumentUploadResponse": {
