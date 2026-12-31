@@ -214,9 +214,9 @@ def test_get_db_rolls_back_and_reraises_on_error(monkeypatch):
     session.close.assert_called_once_with()
 
 
-def test_init_db_creates_all_registered_tables(monkeypatch):
-    """Startup creates missing tables against the configured engine."""
-    engine = MagicMock()
+def test_init_db_creates_all_registered_tables_for_sqlite(monkeypatch):
+    """SQLite local/test startup keeps creating missing tables."""
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
     create_all = MagicMock()
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database.Base.metadata, "create_all", create_all)
@@ -224,6 +224,18 @@ def test_init_db_creates_all_registered_tables(monkeypatch):
     database.init_db()
 
     create_all.assert_called_once_with(bind=engine)
+
+
+def test_init_db_does_not_create_tables_for_postgresql(monkeypatch):
+    """Alembic owns PostgreSQL schema; startup must not create tables."""
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    create_all = MagicMock()
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database.Base.metadata, "create_all", create_all)
+
+    database.init_db()
+
+    create_all.assert_not_called()
 
 
 def test_task_ddl_uses_a_postgresql_boolean_default():

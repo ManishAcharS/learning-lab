@@ -150,11 +150,16 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """Create any missing tables during application startup.
+    """Create missing tables only for local SQLite development/test databases.
 
-    ``create_all`` only creates missing tables. It does not add or alter
-    columns on an existing table, so real schema changes need a migration.
+    PostgreSQL schema is owned exclusively by Alembic, which runs before the
+    application starts. ``create_all`` must never create production tables
+    independently of migration history. SQLite retains its lightweight startup
+    initialization behavior for local development and tests.
     """
+    if engine.dialect.name != "sqlite":
+        return
+
     # Import models so their tables are registered on Base.metadata.
     from models import (  # noqa: F401
         Comment,

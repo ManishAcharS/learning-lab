@@ -137,8 +137,8 @@ async def lifespan(app: FastAPI):
     # values are settled, and log the selected model without exposing the key.
     log_ai_configuration()
     log_database_configuration()
-    # Create missing tables when the application starts. Existing tables are
-    # left untouched; create_all does not perform schema migrations.
+    # SQLite local/test databases may create missing tables at startup. On
+    # PostgreSQL this is intentionally a no-op because Alembic owns the schema.
     init_db()
     yield
 
